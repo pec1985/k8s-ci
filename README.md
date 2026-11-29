@@ -214,6 +214,22 @@ through the downward API and a Role allowing get/patch only on the controller De
 If renamed, also set `SELF_DEPLOYMENT_NAME` and `SELF_CONTAINER_NAME`, and update the Role's
 `resourceNames`. No workflow or application code provisions these permissions automatically.
 
+An existing controller can be registered in the application list using the explicit
+`scripts/register-controller.ts` bootstrap script. It verifies the running deployment,
+backs up SQLite, and records the app and its initial successful deployment. Supply JSON
+on stdin with `config`, immutable `image`, `commitSha`, and a newly generated 32-byte
+base64url `secret`. Run it inside the controller pod with its runtime environment;
+bundle it for Bun first if source files are not in the image. Keep input and bundles
+in ignored local storage. Registration is deliberately not part of the Add app form.
+
+Registered controllers have a dedicated page with live status, logs, and self-update
+history. Their configuration cannot be changed using normal app actions. Once registered,
+the database token hash replaces `SELF_DEPLOY_TOKEN` for authentication; synchronize
+GitHub's `DEPLOY_TOKEN` with the new secret. Rotation on the controller page invalidates
+the old token immediately and requires updating GitHub again. The bootstrap environment
+token is only used before registration. Controller rollback remains a manual Kubernetes
+operation and does not restore database contents.
+
 Subsequent releases call `POST /api/self/deploy` with a bearer token, commit SHA, image digest,
 and `Idempotency-Key`. A dedicated durable queue patches only the configured container image
 and revision annotation, retaining the existing PVC, ServiceAccount, environment, resources,

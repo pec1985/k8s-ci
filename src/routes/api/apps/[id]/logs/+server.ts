@@ -52,12 +52,18 @@ export const GET: RequestHandler = async ({ params, url, request }) => {
 			timeout = setTimeout(finish, 5 * 60_000);
 			request.signal.addEventListener('abort', cleanup, { once: true });
 			void new Log(clients().config)
-				.log(app.config.namespace, pod, 'app', passthrough, {
-					follow: true,
-					tailLines: 200,
-					timestamps: true,
-					previous: url.searchParams.get('previous') === 'true'
-				})
+				.log(
+					app.config.namespace,
+					pod,
+					app.config.controller ? process.env.SELF_CONTAINER_NAME || 'launchpad' : 'app',
+					passthrough,
+					{
+						follow: true,
+						tailLines: 200,
+						timestamps: true,
+						previous: url.searchParams.get('previous') === 'true'
+					}
+				)
 				.then((c) => {
 					controller = c;
 					if (closed) c.abort();

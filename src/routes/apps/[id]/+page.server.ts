@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import { configSchema, immutableImage, validationMessage } from '#lib/model.js';
 import {
 	history,
@@ -14,6 +14,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { saveRegistryCredentials, RegistryError } from '#lib/server/registry.js';
 export const load: PageServerLoad = async ({ params, url }) => {
 	const app = requireApp(params.id);
+	if (app.config.controller) redirect(303, '/controller');
 	let pods: Awaited<ReturnType<typeof appPods>> = [],
 		clusterError = '';
 	try {

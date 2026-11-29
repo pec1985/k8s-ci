@@ -4,7 +4,13 @@ const require = createRequire(import.meta.url);
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { AppConfig, AppRecord, Deployment } from '../model';
+import {
+	configSchema,
+	immutableImage,
+	type AppConfig,
+	type AppRecord,
+	type Deployment
+} from '../model';
 
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export const token = () => randomBytes(32).toString('base64url');
@@ -123,9 +129,14 @@ export function hasDeployments(id: string) {
 		.query<{ id: string }, [string]>('SELECT id FROM deployments WHERE app_id=? LIMIT 1')
 		.get(id);
 }
+export function controllerApp() {
+	return listApps().find((app) => app.config.controller === true);
+}
 function assertIdentity(id: string, config: AppConfig) {
 	const current = getApp(id);
 	if (!current) throw new Error('App not found');
+	if (current.config.controller)
+		throw new ImmutableAppError('Use the dedicated controller self-update endpoint.');
 	if (
 		hasDeployments(id) &&
 		(config.storageGi !== current.config.storageGi ||
@@ -148,6 +159,7 @@ function assertIdentity(id: string, config: AppConfig) {
 		);
 }
 export function createApp(config: AppConfig) {
+	if (config.controller) throw new Error('Register the controller through the bootstrap script.');
 	assertAvailable(config);
 	const id = randomBytes(10).toString('hex'),
 		secret = token(),
@@ -229,4 +241,47 @@ export function markDeployment(id: string, status: Deployment['status'], message
 			['failed', 'succeeded'].includes(status) ? new Date().toISOString() : null,
 			id
 		);
+}
+
+// Explicit bootstrap registration; never called by the public create-app form.
+export function registerController(
+	config: AppConfig,
+	image: string,
+	commitSha: string,
+	secret: string
+) {
+	const parsed = configSchema.parse(config);
+	if (
+		!immutableImage(parsed.image, image) ||
+		!/^[a-f0-9]{7,40}$/.test(commitSha) ||
+		!/^[A-Za-z0-9_-]{43}$/.test(secret)
+	)
+		throw new Error('Provide an immutable image, commit SHA, and a 32-byte base64url token.');
+	if (parsed.replicas !== 1 || parsed.storageGi < 1)
+		throw new Error('Controller requires one replica and persistent storage.');
+	return db().transaction(() => {
+		if (controllerApp()) throw new Error('Controller is already registered.');
+		assertAvailable(parsed);
+		const id = randomBytes(10).toString('hex'),
+			now = new Date().toISOString();
+		const snapshot = JSON.stringify({ ...parsed, controller: true });
+		db()
+			.query('INSERT INTO apps VALUES (?,?,?,?,?,?,?)')
+			.run(id, parsed.name, parsed.domain, snapshot, hash(secret), now, now);
+		db()
+			.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)')
+			.run(
+				randomBytes(12).toString('hex'),
+				id,
+				image,
+				snapshot,
+				commitSha,
+				'succeeded',
+				'Registered existing controller deployment; no Kubernetes resources recreated.',
+				now,
+				now,
+				null
+			);
+		return id;
+	})();
 }

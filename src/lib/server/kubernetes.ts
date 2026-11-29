@@ -212,7 +212,9 @@ export async function appPods(app: AppRecord) {
 	if (!enabled()) return [];
 	const result = await clients().core.listNamespacedPod({
 		namespace: app.config.namespace,
-		labelSelector: `launchpad/app-id=${app.id}`
+		labelSelector: app.config.controller
+			? `app=${process.env.SELF_DEPLOYMENT_NAME || 'launchpad'}`
+			: `launchpad/app-id=${app.id}`
 	});
 	return result.items.map((p) => ({
 		name: p.metadata!.name!,

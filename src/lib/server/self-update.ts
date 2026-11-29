@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { PatchStrategy, type V1Deployment } from '@kubernetes/client-node';
-import { db, equal } from './db';
+import { db, equal, controllerApp, verifyToken } from './db';
 import { clients, enabled } from './kubernetes';
 import { immutableImage } from '../model';
 
@@ -19,6 +19,8 @@ export type SelfUpdate = {
 };
 export class SelfUpdateError extends Error {}
 export function verifySelfToken(value: string) {
+	const registered = controllerApp();
+	if (registered) return verifyToken(registered.id, value);
 	const expected = process.env.SELF_DEPLOY_TOKEN || '';
 	return expected.length >= 32 && equal(expected, value);
 }
@@ -193,4 +195,10 @@ export async function reconcileSelfUpdates(api: typeof driver = driver) {
 			else mark(job.id, job.status, 'Retrying the controller update');
 		}
 	}
+}
+
+export function selfUpdateHistory() {
+	return table()
+		.query<SelfUpdate, []>('SELECT * FROM self_updates ORDER BY created_at DESC LIMIT 100')
+		.all();
 }

@@ -27,7 +27,10 @@ existing Svelte instructions below.
   and server-side enforcement of immutable fields.
 - Controller self-updates must use the dedicated self-update path, preserving its
   persistent database, service account, and runtime configuration. Retain idempotent
-  requests, restart-safe queue handling, and the one-replica/Recreate checks.
+  requests, restart-safe queue handling, and the one-replica/Recreate checks. Registered
+  controller entries use the dedicated controller page and database token hash; block
+  normal app mutations for them. Never import the controller as an ordinary managed app.
+  Keep GitHub DEPLOY_TOKEN synchronized when rotating its API secret.
 - Maintain README.md, CONTRIBUTING.md, and SECURITY.md alongside behavior changes.
   The maintainer selected the MIT License. Preserve the root LICENSE file and its
   copyright notice, and keep package metadata and documentation consistent with it.

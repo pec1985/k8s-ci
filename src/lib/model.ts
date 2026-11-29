@@ -86,7 +86,7 @@ export const configSchema = z
 		path: ['memoryRequest'],
 		message: 'Memory request must not exceed its limit.'
 	});
-export type AppConfig = z.infer<typeof configSchema>;
+export type AppConfig = z.infer<typeof configSchema> & { controller?: true };
 export type AppRecord = { id: string; config: AppConfig; createdAt: string; updatedAt: string };
 export type Deployment = {
 	id: string;

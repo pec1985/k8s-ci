@@ -2,6 +2,7 @@ import { building, dev } from '$app/env';
 import { error, redirect } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { sessionValid } from '#lib/server/auth.js';
+import { getApp } from '#lib/server/db.js';
 import { startController } from '#lib/server/controller.js';
 
 export const handle: Handle = async ({ event, resolve }) => {
@@ -26,6 +27,15 @@ export const handle: Handle = async ({ event, resolve }) => {
 		event.request.headers.get('origin') !== event.url.origin
 	)
 		error(403, 'Invalid request origin');
+	// Registered controller records never enter normal app mutation paths.
+	const appRoute = event.url.pathname.match(/^\/(?:api\/)?apps\/([a-f0-9]+)(?:\/|$)/);
+	if (
+		appRoute &&
+		getApp(appRoute[1])?.config.controller &&
+		(!['GET', 'HEAD', 'OPTIONS'].includes(event.request.method) ||
+			event.url.pathname.endsWith('/environment'))
+	)
+		error(409, 'Use the controller page and dedicated self-update endpoint.');
 	const response = await resolve(event);
 	response.headers.set('Cache-Control', 'no-store');
 	response.headers.set('X-Content-Type-Options', 'nosniff');
