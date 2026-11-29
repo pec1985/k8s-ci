@@ -1,0 +1,220 @@
+# Review and customize before applying. This file is an example, not an installer.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: launchpad
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: launchpad-apps
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: launchpad
+  namespace: launchpad
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: launchpad-controller
+  namespace: launchpad-apps
+rules:
+  - apiGroups: ['']
+    resources: [persistentvolumeclaims]
+    verbs: [get, create, patch]
+  # For per-app registry credentials entered through the admin UI.
+  - apiGroups: ['']
+    resources: [secrets]
+    verbs: [get, create, update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, create, patch]
+  - apiGroups: ['']
+    resources: [services]
+    verbs: [get, create, patch]
+  - apiGroups: ['']
+    resources: [pods, pods/log]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: launchpad-controller
+  namespace: launchpad-apps
+subjects:
+  - kind: ServiceAccount
+    name: launchpad
+    namespace: launchpad
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: launchpad-controller
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: launchpad-data
+  namespace: launchpad
+spec:
+  accessModes: [ReadWriteOnce]
+  # Uses the cluster's default StorageClass. Set storageClassName if needed.
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: launchpad
+  namespace: launchpad
+spec:
+  # SQLite requires one controller process. Recreate prevents overlapping writers.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: launchpad
+  template:
+    metadata:
+      labels:
+        app: launchpad
+    spec:
+      serviceAccountName: launchpad
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: launchpad
+          image: ghcr.io/your-org/launchpad:replace-with-release
+          ports:
+            - containerPort: 3000
+          env:
+            - name: ORIGIN
+              value: https://ci.example.com
+            - name: KUBERNETES_ENABLED
+              value: 'true'
+            - name: K8S_NAMESPACE
+              value: launchpad-apps
+            - name: K8S_INGRESS_CLASS
+              value: nginx
+            - name: K8S_CLUSTER_ISSUER
+              value: letsencrypt-prod
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: SELF_IMAGE_REPOSITORY
+              value: ghcr.io/your-org/launchpad
+            - name: SELF_DEPLOY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: launchpad-admin
+                  key: self-deploy-token
+                  optional: true
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: launchpad-admin
+                  key: password
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            initialDelaySeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: launchpad-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: launchpad
+  namespace: launchpad
+spec:
+  selector:
+    app: launchpad
+  ports:
+    - port: 80
+      targetPort: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: launchpad
+  namespace: launchpad
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: 'true'
+    nginx.ingress.kubernetes.io/proxy-read-timeout: '360'
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [ci.example.com]
+      secretName: launchpad-tls
+  rules:
+    - host: ci.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: launchpad
+                port:
+                  number: 80
+
+---
+# Self-updates may patch only this controller Deployment, preserving its PVC and RBAC.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: launchpad-self-update
+  namespace: launchpad
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [launchpad]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: launchpad-self-update
+  namespace: launchpad
+subjects:
+  - kind: ServiceAccount
+    name: launchpad
+    namespace: launchpad
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: launchpad-self-update

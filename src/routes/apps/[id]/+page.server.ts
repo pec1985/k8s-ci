@@ -1,0 +1,135 @@
+import { fail } from '@sveltejs/kit';
+import { configSchema, immutableImage, validationMessage } from '#lib/model.js';
+import {
+	history,
+	updateApp,
+	rotateToken,
+	enqueue,
+	getDeployment,
+	hasDeployments
+} from '#lib/server/db.js';
+import { appPods, enabled } from '#lib/server/kubernetes.js';
+import { requireApp, activeDeployment, mutationError } from '#lib/server/actions.js';
+import type { Actions, PageServerLoad } from './$types';
+import { saveRegistryCredentials, RegistryError } from '#lib/server/registry.js';
+export const load: PageServerLoad = async ({ params, url }) => {
+	const app = requireApp(params.id);
+	let pods: Awaited<ReturnType<typeof appPods>> = [],
+		clusterError = '';
+	try {
+		pods = await appPods(app);
+	} catch {
+		clusterError = 'Unable to read pods. Check Kubernetes connectivity and permissions.';
+	}
+	return {
+		app,
+		identityLocked: hasDeployments(app.id),
+		history: history(app.id),
+		pods,
+		clusterError,
+		created: url.searchParams.has('created'),
+		origin: url.origin
+	};
+};
+export const actions: Actions = {
+	registry: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		if (!enabled())
+			return fail(503, { message: 'Connect Kubernetes before saving registry credentials.' });
+		if (activeDeployment(app.id))
+			return fail(409, {
+				message: 'Wait for the current rollout before changing registry credentials.'
+			});
+		const form = await request.formData();
+		let name: string;
+		try {
+			name = await saveRegistryCredentials(app, {
+				username: form.get('username'),
+				token: form.get('registryToken')
+			});
+		} catch (e) {
+			return fail(400, {
+				message:
+					e instanceof RegistryError
+						? e.message
+						: 'Could not save registry credentials. Check your Kubernetes configuration.'
+			});
+		}
+		// Read again after the network operation so concurrent configuration edits are preserved.
+		const current = requireApp(app.id);
+		if (
+			activeDeployment(app.id) ||
+			current.config.image !== app.config.image ||
+			current.config.namespace !== app.config.namespace
+		)
+			return fail(409, {
+				message: `Secret saved as ${name}, but configuration changed while saving. After the rollout finishes, select it in Image pull secret or save credentials again.`
+			});
+		try {
+			updateApp(app.id, { ...current.config, pullSecret: name });
+		} catch {
+			return fail(409, {
+				message: `Secret saved as ${name}. Select it in Image pull secret after resolving the configuration conflict.`
+			});
+		}
+		return {
+			success:
+				'Registry credentials saved in Kubernetes and linked to this app. Deploy a version to use them. Package access will be checked when Kubernetes pulls the image.'
+		};
+	},
+	save: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		const values = Object.fromEntries(await request.formData());
+		if (activeDeployment(app.id))
+			return fail(409, { message: 'Wait for the current rollout before changing configuration.' });
+		const parsed = configSchema.safeParse({ ...values, envSecret: app.config.envSecret });
+		if (!parsed.success) return fail(400, { message: validationMessage(parsed.error), values });
+		try {
+			updateApp(app.id, parsed.data);
+		} catch (e) {
+			return fail(409, { message: mutationError(e), values });
+		}
+		return {
+			success:
+				parsed.data.namespace !== app.config.namespace
+					? 'Namespace changed. Registry and environment-secret references were cleared; configure them in the new namespace before deploying.'
+					: 'Configuration saved. Deploy a version to apply these changes.'
+		};
+	},
+	token: ({ params }) => ({
+		secret: rotateToken(requireApp(params.id).id),
+		success:
+			'New token generated. Copy it now; it will not be shown again. The previous token is invalid.'
+	}),
+	deploy: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		if (!enabled())
+			return fail(503, {
+				message: 'Kubernetes is disabled. Configure the controller before deploying.'
+			});
+		const image = String((await request.formData()).get('image') || '').trim();
+		if (!immutableImage(app.config.image, image))
+			return fail(400, {
+				message: 'Use the configured repository followed by @sha256: and a 64-character digest.'
+			});
+		try {
+			enqueue(app, image);
+		} catch (e) {
+			return fail(409, { message: mutationError(e) });
+		}
+		return { success: 'Deployment queued. Progress will update automatically.' };
+	},
+	rollback: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		if (!enabled()) return fail(503, { message: 'Kubernetes is disabled.' });
+		const previous = getDeployment(String((await request.formData()).get('revision')));
+		if (!previous || previous.appId !== app.id || previous.status !== 'succeeded')
+			return fail(400, { message: 'Choose a successful revision of this app.' });
+		try {
+			enqueue(app, previous.image, previous.commitSha, previous);
+		} catch (e) {
+			return fail(409, { message: mutationError(e) });
+		}
+		return { success: 'Rollback queued. The selected image and configuration will be restored.' };
+	}
+};

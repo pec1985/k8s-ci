@@ -1,0 +1,45 @@
+# Security
+
+This controller can create workloads in its managed namespace. Treat administrator
+access and deploy tokens as sensitive. Only trusted operators should use the UI;
+this is not a multi-tenant service for untrusted users or images.
+
+Use HTTPS, a strong ADMIN_PASSWORD, a dedicated namespace, and the scoped Role
+in the example manifests. Do not grant cluster-admin. Deploy tokens are hashed at
+rest, scoped to one app, and revocable. They authorize deployments of arbitrary
+digests within that app's configured repository. Admin sessions expire after one
+day and are invalidated by password changes.
+
+The bundled Role allows get/create/update on Secrets in the dedicated managed
+namespace to support per-app GHCR credentials. The registry form checks ownership
+labels and secret type before replacing an existing secret. It never returns token
+data or Kubernetes error bodies to the browser and stores only the secret name in
+SQLite. Credentials are not validated against GitHub until the image is pulled.
+Kubernetes Secrets are base64-encoded, not inherently encrypted; configure encryption
+at rest in the cluster. The controller's admin password lives in a separate namespace.
+
+Kubernetes RBAC is namespace-scoped, not label-scoped: the service account technically
+can read and update any Secret in its managed namespace. Keep unrelated workloads
+and secrets out of that namespace. Other registry credentials can be pre-provisioned
+and referenced by name. Registry-secret contents are not versioned by deployment rollback. Environment
+variables use immutable per-save Secrets, preserving rollback values. The authenticated
+environment dialog returns values only on explicit load; they are never SSR page data
+or SQLite fields. Old environment Secrets are retained and need operator-managed
+retention. Grant the bundled Role only in namespaces trusted for app management;
+namespace selection does not automatically create namespaces or expand RBAC.
+
+Local auth bypass is opt-in, development-only, and limited to localhost hostnames.
+Do not expose the development server to a network. Keep the default Kubernetes-disabled
+mode for UI work. Back up SQLite with an online SQLite backup or while the controller
+is stopped; copying only the main file while WAL writes are active is not sufficient.
+
+Before publishing, the maintainer should enable GitHub private vulnerability reporting.
+Once enabled, report vulnerabilities through the repository's Security tab. Do not
+post credentials, deployment tokens, or exploit details in public issues.
+
+Controller self-updates use a separate `SELF_DEPLOY_TOKEN`, an explicit image repository,
+and a Role restricted to get/patch on the single controller Deployment. Anyone with
+that token can execute images from that repository with the controller's permissions;
+store it only in trusted CI. The release workflow runs only from `main`, pins third-party
+Actions, and exposes deployment secrets only to its deployment job. Initial installation
+and recovery from an unbootable controller release remain operator tasks.

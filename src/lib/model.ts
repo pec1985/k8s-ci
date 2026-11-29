@@ -1,0 +1,111 @@
+import { z } from 'zod';
+
+export const defaults = {
+	name: '',
+	namespace: 'launchpad-apps',
+	domain: '',
+	image: '',
+	replicas: 1,
+	port: 3000,
+	cpuRequest: 100,
+	cpuLimit: 500,
+	memoryRequest: 128,
+	memoryLimit: 512,
+	pullSecret: '',
+	envSecret: '',
+	storageGi: 0,
+	mountPath: '/data',
+	storageClass: '',
+	healthPath: ''
+};
+const dnsName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+export const configSchema = z
+	.object({
+		namespace: z.string().min(1).max(63).regex(dnsName, 'Use a valid Kubernetes namespace.'),
+		name: z
+			.string()
+			.trim()
+			.min(1)
+			.max(50)
+			.regex(dnsName, 'Use lowercase letters, numbers, and hyphens.'),
+		domain: z
+			.string()
+			.trim()
+			.toLowerCase()
+			.max(253)
+			.refine(
+				(v) => !v || /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(v),
+				'Enter a domain without https:// or a path.'
+			),
+		image: z
+			.string()
+			.trim()
+			.max(240)
+			.regex(
+				/^[a-z0-9.-]+(?::[0-9]+)?\/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/,
+				'Use a registry/repository path without a tag or digest.'
+			),
+		replicas: z.coerce.number().int().min(1).max(50),
+		port: z.coerce.number().int().min(1).max(65535),
+		cpuRequest: z.coerce.number().int().min(1).max(16000),
+		cpuLimit: z.coerce.number().int().min(1).max(16000),
+		memoryRequest: z.coerce.number().int().min(16).max(65536),
+		memoryLimit: z.coerce.number().int().min(16).max(65536),
+		storageGi: z.coerce.number().int().min(0).max(10240).default(0),
+		mountPath: z
+			.string()
+			.max(200)
+			.regex(/^\/(?:[A-Za-z0-9_-]+\/?)+$/, 'Use an absolute directory path, such as /data.')
+			.default('/data'),
+		storageClass: z
+			.string()
+			.max(253)
+			.refine((v) => !v || /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(v), 'Use a StorageClass name.')
+			.default(''),
+		envSecret: z.string().max(63).default(''),
+		pullSecret: z
+			.string()
+			.trim()
+			.max(63)
+			.refine((v) => !v || dnsName.test(v), 'Use an existing Kubernetes secret name.'),
+		healthPath: z
+			.string()
+			.trim()
+			.max(200)
+			.refine((v) => !v || (v.startsWith('/') && !/\s/.test(v)), 'Start the health path with /.')
+	})
+	.refine((v) => v.storageGi === 0 || v.replicas === 1, {
+		path: ['replicas'],
+		message: 'Apps with persistent storage require one replica.'
+	})
+	.refine((v) => v.cpuRequest <= v.cpuLimit, {
+		path: ['cpuRequest'],
+		message: 'CPU request must not exceed its limit.'
+	})
+	.refine((v) => v.memoryRequest <= v.memoryLimit, {
+		path: ['memoryRequest'],
+		message: 'Memory request must not exceed its limit.'
+	});
+export type AppConfig = z.infer<typeof configSchema>;
+export type AppRecord = { id: string; config: AppConfig; createdAt: string; updatedAt: string };
+export type Deployment = {
+	id: string;
+	appId: string;
+	image: string;
+	config: AppConfig;
+	commitSha: string;
+	status: 'queued' | 'deploying' | 'succeeded' | 'failed';
+	message: string;
+	createdAt: string;
+	finishedAt: string | null;
+	rollbackOf: string | null;
+};
+export function immutableImage(repository: string, image: string) {
+	return (
+		image.startsWith(repository + '@sha256:') &&
+		/^[a-f0-9]{64}$/.test(image.slice(repository.length + 8))
+	);
+}
+export function validationMessage(error: z.ZodError) {
+	return error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(' ');
+}

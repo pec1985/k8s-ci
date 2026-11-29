@@ -1,0 +1,62 @@
+# Copy into the application repository's .github/workflows/deploy.yml.
+# Set secrets DEPLOY_URL (https://ci.example.com) and DEPLOY_APP_ID,
+# and secret DEPLOY_TOKEN generated on the application's Pipeline tab.
+name: Build and deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Image repository
+        id: image
+        run: echo "repository=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.image.outputs.repository }}:${{ github.sha }}
+      - name: Deploy and wait for rollout
+        env:
+          DEPLOY_URL: ${{ secrets.DEPLOY_URL }}
+          APP_ID: ${{ secrets.DEPLOY_APP_ID }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.repository }}@${{ steps.build.outputs.digest }}
+          COMMIT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          payload=$(jq -n --arg image "$IMAGE" --arg sha "$COMMIT_SHA" '{image:$image,commitSha:$sha}')
+          response=$(curl --fail-with-body --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" -H 'Content-Type: application/json' \
+            --data "$payload" "$DEPLOY_URL/api/apps/$APP_ID/deploy")
+          id=$(jq -er '.id' <<< "$response")
+          for attempt in $(seq 1 150); do
+            result=$(curl --fail-with-body --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer $DEPLOY_TOKEN" "$DEPLOY_URL/api/deployments/$id")
+            status=$(jq -r '.status' <<< "$result")
+            echo "Deployment $id: $status"
+            case "$status" in
+              succeeded) exit 0 ;;
+              failed) jq -r '.message' <<< "$result"; exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo 'Timed out waiting for rollout'; exit 1

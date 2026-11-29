@@ -1,0 +1,296 @@
+# Launchpad
+
+A small, self-hosted Kubernetes deployment controller. Configure an app, push a
+container image from GitHub Actions, and deploy it with one authenticated HTTP request.
+
+Built with SvelteKit 3, TypeScript, Bun, and SQLite. The project is being prepared for
+open-source release; the maintainer has not selected a license yet.
+
+## What it does
+
+- Lists applications and their latest deployment status.
+- Configures namespace, image repository, optional domain, replicas, port, CPU/memory requests
+  and limits, image pull secret, optional persistent disk, and health endpoint.
+- Creates Deployments and ClusterIP Services in each app’s selected namespace.
+- Adds NGINX Ingress and Let’s Encrypt TLS through an existing cert-manager issuer.
+- Accepts per-app tokens and immutable image digests from CI.
+- Persists a deployment queue and resumes interrupted reconciliation after restart.
+- Tracks rollout success/failure and keeps configuration snapshots for rollback.
+- Streams stdout/stderr from a selected pod, including previous-container logs.
+- Protects the UI with an admin password and expiring sessions.
+- Edits environment variables in a dialog, storing versioned Kubernetes Secrets for rollback.
+
+## Local development
+
+Requires **Bun 1.3.9+** and **Node 22.12+** (Node 24 recommended for the build).
+Bun runs the application and SQLite. The Node adapter generates the server bundle
+under Node because the installed Bun/SvelteKit worker combination exits early during
+build analysis. The resulting server is executed with Bun.
+
+```sh
+bun install --frozen-lockfile
+cp .env.example .env
+```
+
+Set `ADMIN_PASSWORD` in `.env` to a strong value of at least 16 characters, then:
+
+```sh
+bun run dev
+```
+
+Open the printed localhost URL. For UI-only development, you can instead set
+`DEV_AUTH_BYPASS=true` in `.env`. Bypass only works in development on localhost;
+production always requires authentication. Never expose a bypassed dev server.
+
+`KUBERNETES_ENABLED=false` is the default. Apps can be created and edited without a
+cluster, but deployments and logs remain disabled. No sample apps or fake deployments
+are inserted. Local data is stored in ignored `data/ci.sqlite`.
+
+For an explicitly selected development cluster, set `KUBERNETES_ENABLED=true` and
+`K8S_KUBECONFIG` to the kubeconfig path. The app deliberately does not load your default
+kubeconfig automatically. Inside Kubernetes it uses its service account instead.
+
+## Verification
+
+```sh
+bun run check
+bun test
+bun run build
+bun run test:smoke
+```
+
+Unit tests use an in-memory database and fake Kubernetes drivers. HTTP smoke tests
+start the built server on `127.0.0.1:15174` with a temporary database and Kubernetes
+disabled. They verify authentication, CSRF, create/edit validation, token rotation,
+production auth enforcement, and logout. No tests mutate a cluster.
+
+To inspect the production build locally, set `ORIGIN=http://localhost:3000`, configure
+`ADMIN_PASSWORD`, and run `bun start`.
+
+## Kubernetes setup
+
+`k8s/install.example.yaml` is a reviewable example, **not an automatically run installer**.
+It assumes an existing NGINX ingress controller, cert-manager, a ready `letsencrypt-prod`
+ClusterIssuer using HTTP-01, and a default persistent StorageClass.
+
+Before deploying manually:
+
+1. Build and push the image from `Dockerfile`; replace the example image reference.
+2. Set the Ingress hostname and `ORIGIN` to your HTTPS URL. DNS must reach the ingress.
+3. Provision the `launchpad-admin` Secret in namespace `launchpad` with key `password`.
+   Do not put plaintext credentials into the example manifest or commit them.
+4. Review the namespace-scoped Role and storage settings. The controller's namespace
+   is separate from the default workload namespace (`launchpad-apps`). For additional
+   app namespaces, provision them and install the same Role and RoleBinding in each,
+   keeping the binding subject as the controller ServiceAccount in `launchpad`.
+5. For private GHCR images, configure the GitHub username and token in the app editor.
+   For other registries, provision a pull secret in the managed namespace and enter
+   its name. The controller image itself needs a separately provisioned pull secret.
+6. Review and apply the customized manifest yourself when ready.
+
+Keep exactly **one controller replica/process**, using the `Recreate` strategy and a
+persistent volume for `/data`. SQLite WAL data must not be shared between active
+controller processes. Hostpath storage is tied to its node; plan backups accordingly.
+Private configuration belongs in ignored `k8s/local/` or an external secret manager.
+
+The controller Role has access to Deployments, Services, Ingresses, Pods and pod logs
+and can get/create/update Secrets in each namespace where it is bound. It cannot provision
+namespaces or issuers. The registry credentials form only modifies its app-owned secret.
+It refuses to modify resources without matching ownership labels. Generated resource names use stable app IDs.
+
+## App identity and namespace
+
+Choose a namespace when creating an app. `K8S_NAMESPACE` supplies the default, not a
+restriction. The namespace must already exist and have the controller RoleBinding;
+the app does not create namespaces or grant itself cluster-wide permissions.
+
+Name, namespace, and image repository can be edited while an app is a draft. They
+become immutable as soon as the first deployment is queued, including if that rollout
+fails, because resources may already exist. Locks are enforced by the server. Domain,
+port, replicas, resource settings, health path, registry credentials and environment
+variables remain editable between rollouts. New image digests still use the same repository.
+
+Changing a draft's namespace clears its pull-secret and environment-secret references.
+Reconfigure them in the new namespace. Existing Secrets are not moved or deleted.
+Changing `K8S_NAMESPACE` does not move existing apps: apps and revisions store their
+namespace. Legacy records without a namespace are backfilled once with the configured
+default, so set it to the old deployment namespace before first starting this version.
+
+## Persistent storage
+
+Set **Persistent disk → Disk size (GiB)** to allocate a volume; `0` leaves storage disabled.
+Choose the container mount path (default `/data`) and optionally a StorageClass. The
+cluster's default class is used when blank. The controller creates a ReadWriteOnce PVC
+before the Deployment and mounts it with filesystem group 1000.
+
+Apps with a persistent disk require one replica and use `Recreate`, so upgrades have a
+brief outage and never run overlapping writers. Disk size, mount path and StorageClass
+lock after the first queued deployment. Automatic resizing and shrinking are not supported.
+PVCs have no Deployment owner reference and are retained across updates and rollbacks;
+rollback never restores filesystem contents. Back up application data independently.
+The namespace Role requires get/create/patch on PersistentVolumeClaims. Storage availability
+and actual capacity enforcement depend on the cluster's storage provisioner.
+
+## Environment variables
+
+On the app page, select **Environment variables** to add, edit, or remove variables.
+Saving prepares the next deployment; it does not restart currently running pods.
+Deploy the current image digest again to apply only environment changes.
+
+Values are stored in immutable, versioned Kubernetes Secrets in the app namespace.
+SQLite stores only the secret reference. Containers receive them via `envFrom`.
+Rollback restores the secret reference from the selected revision. Removing every
+variable clears the reference for the next deployment; old Secrets are retained for
+rollback and are not automatically pruned. Kubernetes storage encryption and access
+controls apply as described in SECURITY.md.
+
+Names use letters, digits and underscores, cannot start with a digit, and must be
+unique. Limits are 100 variables, 8 KiB per value and 64 KiB total. Empty and multiline
+values are supported. Concurrent changes return a conflict instead of silently
+replacing newer settings. The authenticated dialog loads values only when opened;
+values are never included in server-rendered pages or deployment history.
+
+Saving is disabled without Kubernetes; the local dialog can still be inspected and
+edited without persisting credentials.
+
+## Private GitHub Container Registry images
+
+After creating an app with a `ghcr.io/owner/image` repository, open **Configuration →
+GitHub Container Registry** and enter:
+
+- Your GitHub username (the token owner, not an organization name).
+- A **personal access token (classic)** with `read:packages`. The account needs access
+  to the package; authorize the token for organization SSO when required.
+
+Public GHCR images can be pulled anonymously. See the
+[GitHub authentication documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
+
+Saving creates or updates an app-owned `kubernetes.io/dockerconfigjson` Secret in the
+managed namespace and selects it as the app's image pull secret. SQLite stores only
+the secret name. The token is never returned to the browser or stored in deployment
+history. Saving again rotates the stored credentials; package permissions are checked
+when Kubernetes pulls the image, not when saving the secret. Rotation affects all pods
+referencing that secret, including rollbacks. Deploy a version after initially linking it.
+Kubernetes Secrets are base64-encoded, not inherently encrypted; configure cluster
+storage encryption and appropriate access controls for production.
+
+Credential saving is disabled in local mode, so UI inspection needs no GitHub token.
+The bundled Role requires `get`, `create`, and `update` on Secrets in the dedicated
+managed namespace. No cluster RBAC changes happen automatically.
+
+There are three separate credentials: the GHCR token lets Kubernetes **pull** images;
+GitHub Actions' built-in `GITHUB_TOKEN` lets the build **push** images; Launchpad's
+per-app `DEPLOY_TOKEN` authorizes the **deployment request**.
+
+## This repository's build and self-deployment workflow
+
+`.github/workflows/deploy.yml` runs on pushes to `main` or manual dispatch from `main`.
+It runs the checks, builds the Docker image for `linux/amd64`, publishes
+`ghcr.io/<lowercase-owner>/<lowercase-repository>:sha-<commit>`, and deploys the resulting
+immutable digest through this running service. Change `platforms` for another architecture.
+Third-party Actions are pinned to verified commit SHAs. Publishing uses GitHub's built-in
+`GITHUB_TOKEN` with `packages: write`; no separate registry API key is required for CI.
+
+Configure **repository Actions secrets** (never commit values):
+
+| GitHub secret  | Value                                                                |
+| -------------- | -------------------------------------------------------------------- |
+| `DEPLOY_URL`   | Controller HTTPS origin or domain, e.g. `https://ci.example.com`     |
+| `DEPLOY_TOKEN` | Same random token configured as the controller's `SELF_DEPLOY_TOKEN` |
+
+The deploy token must be at least 32 characters and must be distinct from the admin
+password and app deployment tokens. No app ID is needed for self-updates. Without both
+secrets, the workflow publishes only; with only one configured, the deploy job fails.
+PRs run checks only, with no deployment secrets or package-write permissions. Forks can
+publish under their own repository namespace when Actions is enabled; without deployment
+secrets, they never call a deployment endpoint. Package visibility is controlled in GHCR;
+make it public if anonymous pulls are desired, or configure a controller image pull secret.
+
+**Bootstrap once manually:** publish the initial image without deployment secrets, then
+install the controller with persistent storage, one replica and `Recreate`. Set
+`SELF_IMAGE_REPOSITORY` to the repository above, and supply a random `self-deploy-token`
+key in the controller's `launchpad-admin` Kubernetes Secret. Set the matching GitHub
+`DEPLOY_TOKEN` and your `DEPLOY_URL`. The example manifest supplies `POD_NAMESPACE`
+through the downward API and a Role allowing get/patch only on the controller Deployment.
+If renamed, also set `SELF_DEPLOYMENT_NAME` and `SELF_CONTAINER_NAME`, and update the Role's
+`resourceNames`. No workflow or application code provisions these permissions automatically.
+
+Subsequent releases call `POST /api/self/deploy` with a bearer token, commit SHA, image digest,
+and `Idempotency-Key`. A dedicated durable queue patches only the configured container image
+and revision annotation, retaining the existing PVC, ServiceAccount, environment, resources,
+and networking. It refuses rolling updates, multiple replicas, or a database without a PVC.
+This deliberately uses a separate path from ordinary managed app deployments.
+
+The workflow retries uncertain submissions with the same idempotency key and tolerates
+service downtime while polling `GET /api/self/deployments/<id>`. A restarted controller
+resumes its SQLite queue. If the new controller image cannot start, it cannot repair itself:
+use Kubernetes to restore the previous image. The status endpoint exposes `previousImage`
+when the controller is reachable. Keep database backups for incompatible schema migrations.
+No code here automatically rolls back the controller or its database.
+
+## GitHub Actions for managed apps
+
+See [`examples/github-actions.yml`](examples/github-actions.yml) for a build/push/deploy
+workflow that waits for rollout completion. Set repository secrets `DEPLOY_URL` and
+`DEPLOY_APP_ID`, and secret `DEPLOY_TOKEN` from the app's **Pipeline** tab. Generate or
+rotate a token there; it is shown once and only its hash is stored.
+
+```http
+POST /api/apps/<app-id>/deploy
+Authorization: Bearer <app-deploy-token>
+Content-Type: application/json
+
+{
+  "image": "ghcr.io/your-org/your-app@sha256:<64-hex-character-digest>",
+  "commitSha": "abc1234"
+}
+```
+
+The repository must exactly match the saved app configuration. Mutable tags are rejected.
+A valid request returns `202` with `id`, `status`, and a relative `statusUrl`.
+Poll `GET /api/deployments/<id>` with the same token until `succeeded` or `failed`.
+A concurrent deployment for the same app returns `409`; a disabled controller returns
+`503`. A token for another app cannot access this app's rollout status.
+
+The webhook token authorizes starting workloads from the configured repository; it is
+not a credential to be embedded in the deployed application. Store it only in trusted CI.
+
+## Rollouts and rollback
+
+Each deployment snapshots the image digest and full app configuration. A successful
+revision can be rolled back from **Deployments**. Rollback is a new, audited deployment
+using the old snapshot; on success, that snapshot becomes the app's saved configuration.
+The controller preserves pending work across restarts, retries API failures, and fails
+jobs that exceed ten minutes. Stateless rollouts use one surge replica and zero unavailable
+replicas; persistent apps use Recreate. Both use readiness checks on the configured HTTP path or container TCP port.
+
+Retain old digests in the registry. Rollback does **not** undo database migrations,
+external state, or data changes. Registry credentials are referenced, not versioned. Environment-variable Secrets are versioned.
+TLS issuance is asynchronous: rollout success means replicas are available, not that
+DNS or certificate issuance has completed. Failed rollouts require operator inspection
+and manual retry/rollback; automatic rollback is not implemented.
+
+## Configuration
+
+| Variable             | Default            | Purpose                                      |
+| -------------------- | ------------------ | -------------------------------------------- |
+| `ADMIN_PASSWORD`     | unset              | UI password; at least 16 characters          |
+| `DATABASE_PATH`      | `./data/ci.sqlite` | Persistent SQLite path                       |
+| `KUBERNETES_ENABLED` | `false`            | Explicitly enable Kubernetes operations      |
+| `K8S_KUBECONFIG`     | unset              | Required outside Kubernetes when enabled     |
+| `K8S_NAMESPACE`      | `launchpad-apps`   | Default namespace for new apps               |
+| `K8S_INGRESS_CLASS`  | `nginx`            | App ingress class                            |
+| `K8S_CLUSTER_ISSUER` | `letsencrypt-prod` | Existing cert-manager ClusterIssuer          |
+| `ORIGIN`             | adapter-derived    | Set to the public HTTPS origin in production |
+| `DEV_AUTH_BYPASS`    | `false`            | Opt-in localhost development access          |
+
+## Current scope
+
+This first version manages single-container apps for trusted operators. It does not
+import existing deployments, delete apps, provision DNS, provide multi-user RBAC, or act as a multi-tenant platform.
+The app list shows recorded rollout status; pod readiness in the editor reflects live
+Kubernetes state. Logs retain a bounded in-browser buffer and reconnect manually after
+five minutes or a pod restart. Historical logs are not stored in SQLite.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Select a license and
+enable private vulnerability reporting before publishing the repository.

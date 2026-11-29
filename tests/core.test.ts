@@ -1,0 +1,235 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+process.env.DATABASE_PATH = ':memory:';
+import { configSchema, defaults, immutableImage } from '../src/lib/model';
+import {
+	createApp,
+	getApp,
+	verifyToken,
+	rotateToken,
+	enqueue,
+	db,
+	history,
+	markDeployment,
+	getDeployment,
+	updateApp
+} from '../src/lib/server/db';
+import { manifests, rolloutState } from '../src/lib/server/kubernetes';
+import { reconcile } from '../src/lib/server/controller';
+import { createSession, sessionValid, validPassword } from '../src/lib/server/auth';
+const config = { ...defaults, name: 'test-app', image: 'ghcr.io/example/app' };
+const digest = `${config.image}@sha256:${'a'.repeat(64)}`;
+beforeEach(() => {
+	db().exec('DELETE FROM deployments; DELETE FROM apps; DELETE FROM sessions;');
+});
+function fixture() {
+	const created = createApp(config);
+	return { ...created, app: getApp(created.id)! };
+}
+describe('validation and access control', () => {
+	test('requires valid quantities, domain and repository', () => {
+		expect(configSchema.safeParse(config).success).toBe(true);
+		for (const patch of [
+			{ cpuRequest: 900 },
+			{ memoryLimit: 64 },
+			{ replicas: 0 },
+			{ domain: 'https://example.com' },
+			{ image: 'ghcr.io/example/app:latest' },
+			{ name: '../escape' }
+		])
+			expect(configSchema.safeParse({ ...config, ...patch }).success).toBe(false);
+	});
+	test('accepts only the exact repository and immutable digest', () => {
+		expect(immutableImage(config.image, digest)).toBe(true);
+		for (const image of [
+			config.image + ':latest',
+			digest.replace('/app@', '/app-other@'),
+			digest.slice(0, -1),
+			digest + 'x'
+		])
+			expect(immutableImage(config.image, image)).toBe(false);
+	});
+	test('app tokens are isolated, hashed and revocable', () => {
+		const a = fixture();
+		const b = createApp({ ...config, name: 'other' });
+		expect(verifyToken(a.id, a.secret)).toBe(true);
+		expect(verifyToken(b.id, a.secret)).toBe(false);
+		expect(JSON.stringify(db().query('SELECT * FROM apps').all())).not.toContain(a.secret);
+		const replacement = rotateToken(a.id);
+		expect(verifyToken(a.id, a.secret)).toBe(false);
+		expect(verifyToken(a.id, replacement)).toBe(true);
+	});
+	test('admin sessions expire and are invalidated by password changes', () => {
+		process.env.ADMIN_PASSWORD = 'a-long-test-password-123';
+		expect(validPassword('bad')).toBe(false);
+		const session = createSession();
+		expect(sessionValid(session)).toBe(true);
+		process.env.ADMIN_PASSWORD = 'a-new-test-password-456';
+		expect(sessionValid(session)).toBe(false);
+		const next = createSession();
+		db().exec('UPDATE sessions SET expires=0');
+		expect(sessionValid(next)).toBe(false);
+	});
+});
+describe('durable rollout and rollback', () => {
+	test('prevents competing rollouts and snapshots configuration', () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		expect(() => enqueue(app, digest)).toThrow();
+		updateApp(app.id, { ...config, cpuLimit: 1000 });
+		expect(getDeployment(job.id)?.config.cpuLimit).toBe(500);
+	});
+	test('resumes queued and in-progress deployments after restart', async () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		let applies = 0;
+		await reconcile({
+			apply: async () => {
+				applies++;
+			},
+			inspect: async () => ({ status: 'deploying', message: 'Starting' })
+		});
+		expect(getDeployment(job.id)?.status).toBe('deploying');
+		await reconcile({
+			apply: async () => {
+				applies++;
+			},
+			inspect: async () => ({ status: 'succeeded', message: 'Ready' })
+		});
+		expect(applies).toBe(1);
+		expect(getDeployment(job.id)?.status).toBe('succeeded');
+	});
+	test('records failed rollout and permits rollback with previous full configuration', async () => {
+		const { app } = fixture();
+		const old = enqueue(app, digest);
+		markDeployment(old.id, 'succeeded', 'Ready');
+		updateApp(app.id, { ...config, cpuLimit: 1000, domain: 'example.com' });
+		const failed = enqueue(getApp(app.id)!, digest);
+		await reconcile({
+			apply: async () => {},
+			inspect: async () => ({ status: 'failed', message: 'Deadline exceeded' })
+		});
+		expect(getDeployment(failed.id)?.status).toBe('failed');
+		const rollback = enqueue(getApp(app.id)!, old.image, '', getDeployment(old.id)!);
+		await reconcile({
+			apply: async () => {},
+			inspect: async () => ({ status: 'succeeded', message: 'Restored' })
+		});
+		expect(getApp(app.id)?.config).toEqual(config);
+		expect(getDeployment(rollback.id)?.rollbackOf).toBe(old.id);
+		expect(history(app.id)).toHaveLength(3);
+	});
+	test('times out transport failures without losing the job', async () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		const driver = {
+			apply: async () => {
+				throw new Error('Offline');
+			},
+			inspect: async () => ({ status: 'deploying' as const, message: 'pending' })
+		};
+		await reconcile(driver);
+		expect(getDeployment(job.id)?.status).toBe('queued');
+		db()
+			.query('UPDATE deployments SET created_at=?')
+			.run(new Date(Date.now() - 700_000).toISOString());
+		await reconcile(driver);
+		expect(getDeployment(job.id)?.status).toBe('failed');
+	});
+	test('creates scoped manifests with resource limits and a single ingress-managed certificate', () => {
+		const { app } = fixture();
+		updateApp(app.id, { ...config, domain: 'app.example.com', pullSecret: 'registry' });
+		const job = enqueue(getApp(app.id)!, digest);
+		const resources = manifests(job);
+		expect(resources.map((r) => r.kind)).toEqual(['Deployment', 'Service', 'Ingress']);
+		const d = resources[0] as any;
+		const ingress = resources[2] as any;
+		expect(d.spec.template.spec.containers[0].resources.limits).toEqual({
+			cpu: '500m',
+			memory: '512Mi'
+		});
+		expect(d.spec.template.spec.automountServiceAccountToken).toBe(false);
+		expect(ingress.spec.ingressClassName).toBe('nginx');
+		expect(ingress.metadata.annotations['cert-manager.io/cluster-issuer']).toBe('letsencrypt-prod');
+		expect(manifests({ ...job, config }).map((r) => r.kind)).toEqual(['Deployment', 'Service']);
+	});
+	test('does not call a rollout successful before its generation is observed', () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		const d: any = manifests(job)[0];
+		d.metadata.generation = 2;
+		d.status = { observedGeneration: 1, updatedReplicas: 1, availableReplicas: 1, replicas: 1 };
+		expect(rolloutState(d, job).status).toBe('deploying');
+		d.status.observedGeneration = 2;
+		expect(rolloutState(d, job).status).toBe('succeeded');
+		d.spec.template.metadata.annotations['launchpad/revision'] = 'different';
+		expect(rolloutState(d, job).status).toBe('failed');
+	});
+});
+
+describe('app identity', () => {
+	test('allows draft identity edits but locks name and repository after any deployment', () => {
+		const { app } = fixture();
+		updateApp(app.id, { ...config, name: 'renamed', image: 'ghcr.io/example/renamed' });
+		const current = getApp(app.id)!;
+		const job = enqueue(current, current.config.image + '@sha256:' + 'a'.repeat(64));
+		markDeployment(job.id, 'failed', 'Test rollout failure');
+		expect(() => updateApp(app.id, { ...current.config, name: 'changed' })).toThrow('locked');
+		expect(() => updateApp(app.id, { ...current.config, image: config.image })).toThrow('locked');
+		updateApp(app.id, {
+			...current.config,
+			replicas: 2,
+			cpuLimit: 1000,
+			domain: 'app.example.com'
+		});
+		expect(getApp(app.id)?.config.replicas).toBe(2);
+	});
+	test('pins the namespace even if controller configuration changes', () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		expect(() => updateApp(app.id, { ...config, namespace: 'other' })).toThrow('Namespace cannot');
+		const previous = process.env.K8S_NAMESPACE;
+		process.env.K8S_NAMESPACE = 'new-namespace';
+		try {
+			expect(manifests(job).every((m) => m.metadata?.namespace === 'launchpad-apps')).toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.K8S_NAMESPACE;
+			else process.env.K8S_NAMESPACE = previous;
+		}
+	});
+});
+
+test('draft namespaces are editable and clear namespace-scoped credentials', () => {
+	const { app } = fixture();
+	updateApp(app.id, { ...config, pullSecret: 'registry', envSecret: 'environment' });
+	updateApp(app.id, { ...getApp(app.id)!.config, namespace: 'team-preview' });
+	expect(getApp(app.id)?.config).toMatchObject({
+		namespace: 'team-preview',
+		pullSecret: '',
+		envSecret: ''
+	});
+	const job = enqueue(getApp(app.id)!, digest);
+	expect(manifests(job)[0].metadata?.namespace).toBe('team-preview');
+	expect(() => updateApp(app.id, { ...config, namespace: 'another' })).toThrow('Namespace cannot');
+});
+
+test('persistent disk creates a retained PVC and uses a single-writer rollout', () => {
+	const { app } = fixture();
+	const persistent = { ...config, storageGi: 5, mountPath: '/data', storageClass: '' };
+	expect(configSchema.safeParse({ ...persistent, replicas: 2 }).success).toBe(false);
+	updateApp(app.id, persistent);
+	const job = enqueue(getApp(app.id)!, digest);
+	const resources = manifests(job);
+	expect(resources.map((r) => r.kind)).toEqual(['PersistentVolumeClaim', 'Deployment', 'Service']);
+	const pvc: any = resources[0];
+	const deployment: any = resources[1];
+	expect(pvc.spec.resources.requests.storage).toBe('5Gi');
+	expect(pvc.metadata.ownerReferences).toBeUndefined();
+	expect(deployment.spec.strategy).toEqual({ type: 'Recreate' });
+	expect(deployment.spec.template.spec.containers[0].volumeMounts[0].mountPath).toBe('/data');
+	expect(() => updateApp(app.id, { ...persistent, storageGi: 10 })).toThrow(
+		'Persistent storage settings are locked'
+	);
+	expect(() => updateApp(app.id, { ...persistent, mountPath: '/other' })).toThrow(
+		'Persistent storage settings are locked'
+	);
+});

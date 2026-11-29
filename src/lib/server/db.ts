@@ -1,0 +1,232 @@
+import type { Database } from 'bun:sqlite';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { AppConfig, AppRecord, Deployment } from '../model';
+
+export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+export const token = () => randomBytes(32).toString('base64url');
+export function equal(a: string, b: string) {
+	return timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
+}
+let database: Database;
+export function db() {
+	if (database) return database;
+	const path = process.env.DATABASE_PATH || './data/ci.sqlite';
+	if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+	const { Database: SQLite } = require('bun:sqlite') as typeof import('bun:sqlite');
+	database = new SQLite(path, { create: true });
+	database.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+ CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, domain TEXT NOT NULL, config TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+ CREATE UNIQUE INDEX IF NOT EXISTS unique_domain ON apps(domain) WHERE domain != '';
+ CREATE TABLE IF NOT EXISTS deployments (id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES apps(id), image TEXT NOT NULL, config TEXT NOT NULL, commit_sha TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, rollback_of TEXT);
+ CREATE UNIQUE INDEX IF NOT EXISTS one_active_deployment ON deployments(app_id) WHERE status IN ('queued','deploying');
+ CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, password_hash TEXT NOT NULL);`);
+	// Backfill configs written before namespace pinning. Persist once, never derive on reads.
+	const managedNamespace = process.env.K8S_NAMESPACE || 'launchpad-apps';
+	database.transaction(() => {
+		for (const table of ['apps', 'deployments']) {
+			for (const [key, value] of [
+				['storageGi', 0],
+				['mountPath', '/data'],
+				['storageClass', '']
+			] as const)
+				database
+					.query(
+						`UPDATE ${table} SET config=json_set(config, ?, ?) WHERE json_extract(config, ?) IS NULL`
+					)
+					.run(`$.${key}`, value, `$.${key}`);
+			database
+				.query(
+					`UPDATE ${table} SET config=json_set(config, '$.namespace', ?) WHERE json_extract(config, '$.namespace') IS NULL`
+				)
+				.run(managedNamespace);
+			database
+				.query(
+					`UPDATE ${table} SET config=json_set(config, '$.envSecret', '') WHERE json_extract(config, '$.envSecret') IS NULL`
+				)
+				.run();
+		}
+	})();
+	return database;
+}
+type AppRow = {
+	id: string;
+	config: string;
+	created_at: string;
+	updated_at: string;
+	token_hash: string;
+};
+type DeployRow = {
+	id: string;
+	app_id: string;
+	image: string;
+	config: string;
+	commit_sha: string;
+	status: Deployment['status'];
+	message: string;
+	created_at: string;
+	finished_at: string | null;
+	rollback_of: string | null;
+};
+function appRow(r: AppRow): AppRecord {
+	return {
+		id: r.id,
+		config: JSON.parse(r.config),
+		createdAt: r.created_at,
+		updatedAt: r.updated_at
+	};
+}
+function deploymentRow(r: DeployRow): Deployment {
+	return {
+		id: r.id,
+		appId: r.app_id,
+		image: r.image,
+		config: JSON.parse(r.config),
+		commitSha: r.commit_sha,
+		status: r.status,
+		message: r.message,
+		createdAt: r.created_at,
+		finishedAt: r.finished_at,
+		rollbackOf: r.rollback_of
+	};
+}
+export function listApps() {
+	return db().query<AppRow, []>('SELECT * FROM apps ORDER BY name').all().map(appRow);
+}
+export function getApp(id: string) {
+	const r = db().query<AppRow, [string]>('SELECT * FROM apps WHERE id=?').get(id);
+	return r ? appRow(r) : null;
+}
+function assertAvailable(config: AppConfig, id = '') {
+	for (const app of listApps()) {
+		if (
+			app.id !== id &&
+			(app.config.name === config.name || (config.domain && app.config.domain === config.domain))
+		)
+			throw new Error('UNIQUE app name or domain');
+	}
+	for (const revision of pending()) {
+		if (
+			revision.appId !== id &&
+			(revision.config.name === config.name ||
+				(config.domain && revision.config.domain === config.domain))
+		)
+			throw new Error('UNIQUE name or domain reserved by rollout');
+	}
+}
+export class ImmutableAppError extends Error {}
+export function hasDeployments(id: string) {
+	return !!db()
+		.query<{ id: string }, [string]>('SELECT id FROM deployments WHERE app_id=? LIMIT 1')
+		.get(id);
+}
+function assertIdentity(id: string, config: AppConfig) {
+	const current = getApp(id);
+	if (!current) throw new Error('App not found');
+	if (
+		hasDeployments(id) &&
+		(config.storageGi !== current.config.storageGi ||
+			config.mountPath !== current.config.mountPath ||
+			config.storageClass !== current.config.storageClass)
+	)
+		throw new ImmutableAppError(
+			'Persistent storage settings are locked after the first deployment.'
+		);
+	if (hasDeployments(id) && config.namespace !== current.config.namespace)
+		throw new ImmutableAppError(
+			'Namespace cannot be changed after the first deployment is queued.'
+		);
+	if (
+		hasDeployments(id) &&
+		(config.name !== current.config.name || config.image !== current.config.image)
+	)
+		throw new ImmutableAppError(
+			'App name and image repository are locked after the first deployment is queued. Create a new app to change them.'
+		);
+}
+export function createApp(config: AppConfig) {
+	assertAvailable(config);
+	const id = randomBytes(10).toString('hex'),
+		secret = token(),
+		now = new Date().toISOString();
+	db()
+		.query('INSERT INTO apps VALUES (?, ?, ?, ?, ?, ?, ?)')
+		.run(id, config.name, config.domain, JSON.stringify(config), hash(secret), now, now);
+	return { id, secret };
+}
+export function updateApp(id: string, config: AppConfig) {
+	assertIdentity(id, config);
+	if (getApp(id)?.config.namespace !== config.namespace)
+		config = { ...config, pullSecret: '', envSecret: '' };
+	assertAvailable(config, id);
+	db()
+		.query('UPDATE apps SET name=?, domain=?, config=?, updated_at=? WHERE id=?')
+		.run(config.name, config.domain, JSON.stringify(config), new Date().toISOString(), id);
+}
+export function rotateToken(id: string) {
+	const secret = token();
+	db().query('UPDATE apps SET token_hash=? WHERE id=?').run(hash(secret), id);
+	return secret;
+}
+export function verifyToken(id: string, secret: string) {
+	const row = db()
+		.query<{ token_hash: string }, [string]>('SELECT token_hash FROM apps WHERE id=?')
+		.get(id);
+	return !!row && equal(row.token_hash, hash(secret));
+}
+export function history(id: string) {
+	return db()
+		.query<DeployRow, [string]>(
+			'SELECT * FROM deployments WHERE app_id=? ORDER BY created_at DESC LIMIT 100'
+		)
+		.all(id)
+		.map(deploymentRow);
+}
+export function getDeployment(id: string) {
+	const r = db().query<DeployRow, [string]>('SELECT * FROM deployments WHERE id=?').get(id);
+	return r ? deploymentRow(r) : null;
+}
+export function pending() {
+	return db()
+		.query<DeployRow, []>(
+			"SELECT * FROM deployments WHERE status IN ('queued','deploying') ORDER BY created_at"
+		)
+		.all()
+		.map(deploymentRow);
+}
+export function enqueue(app: AppRecord, image: string, commitSha = '', rollback?: Deployment) {
+	const current = getApp(app.id);
+	if (!current || (!rollback && JSON.stringify(current.config) !== JSON.stringify(app.config)))
+		throw new ImmutableAppError('App configuration changed. Reload and try again.');
+	assertIdentity(app.id, rollback?.config || app.config);
+	assertAvailable(rollback?.config || app.config, app.id);
+	const id = randomBytes(12).toString('hex');
+	db()
+		.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)')
+		.run(
+			id,
+			app.id,
+			image,
+			JSON.stringify(rollback?.config || app.config),
+			commitSha,
+			'queued',
+			'Waiting for controller',
+			new Date().toISOString(),
+			null,
+			rollback?.id || null
+		);
+	return getDeployment(id)!;
+}
+export function markDeployment(id: string, status: Deployment['status'], message: string) {
+	db()
+		.query('UPDATE deployments SET status=?, message=?, finished_at=? WHERE id=?')
+		.run(
+			status,
+			message,
+			['failed', 'succeeded'].includes(status) ? new Date().toISOString() : null,
+			id
+		);
+}

@@ -1,0 +1,249 @@
+<script lang="ts">
+	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import AppFields from '#lib/components/AppFields.svelte';
+	import Logs from '#lib/components/Logs.svelte';
+	import EnvironmentVariables from '#lib/components/EnvironmentVariables.svelte';
+	import RegistryCredentials from '#lib/components/RegistryCredentials.svelte';
+	import type { PageProps } from './$types';
+	let { data, form }: PageProps = $props();
+	let tab = $state('Configuration');
+	let busy = $state(false);
+	let copied = $state(false);
+	let active = $derived(data.history.some((d) => ['queued', 'deploying'].includes(d.status)));
+	let latest = $derived(data.history[0]);
+	let endpoint = $derived(`${data.origin}/api/apps/${data.app.id}/deploy`);
+	const tabs = ['Configuration', 'Deployments', 'Logs', 'Pipeline'];
+	const enhancing = () => {
+		busy = true;
+		return async ({ update }: { update: () => Promise<void> }) => {
+			await update();
+			busy = false;
+		};
+	};
+	async function copySecret() {
+		if (form?.secret) {
+			try {
+				await navigator.clipboard.writeText(form.secret);
+				copied = true;
+			} catch {
+				copied = false;
+			}
+		}
+	}
+	onMount(() => {
+		const timer = setInterval(() => {
+			if (!document.hidden && !busy && tab !== 'Configuration') void invalidateAll();
+		}, 5000);
+		return () => clearInterval(timer);
+	});
+</script>
+
+<svelte:head><title>{data.app.config.name} · Launchpad</title></svelte:head>
+<a class="back-link" href="/">Applications / {data.app.config.name}</a>
+<div class="page-heading app-heading">
+	<div class="app-title">
+		<span class="app-avatar large">{data.app.config.name.slice(0, 2).toUpperCase()}</span>
+		<div>
+			<h1>{data.app.config.name}</h1>
+			<p class="muted mono">{data.app.config.image}</p>
+		</div>
+	</div>
+	<div class="app-actions">
+		<EnvironmentVariables appId={data.app.id} disabled={active || busy} />
+		<span class={`status ${latest?.status || 'draft'}`}>{latest?.status || 'Not deployed'}</span>
+	</div>
+</div>
+{#if form?.message}<div class="alert error" role="alert">{form.message}</div>{/if}
+{#if form?.success}<div class="alert success" role="status">{form.success}</div>{/if}
+{#if data.created && !form?.success}<div class="notice">
+		<span class="notice-icon">✓</span>
+		<div>
+			<strong>App created</strong>
+			<p>Open Pipeline to generate your deploy token, then deploy your first image digest.</p>
+		</div>
+	</div>{/if}
+{#if form?.secret}<div class="panel secret-box">
+		<strong>Save your deployment token</strong>
+		<p>This is the only time it is shown.</p>
+		<div class="copy-row">
+			<code>{form.secret}</code><button class="button small" onclick={copySecret}>
+				{copied ? 'Copied' : 'Copy token'}
+			</button>
+		</div>
+	</div>{/if}
+<div class="tabs" role="group" aria-label="App sections">
+	{#each tabs as name (name)}<button
+			aria-pressed={tab === name}
+			class:chosen={tab === name}
+			onclick={() => (tab = name)}
+		>
+			{name}{#if name === 'Deployments'}<span class="count">{data.history.length}</span>{/if}
+		</button>{/each}
+</div>
+{#if tab === 'Configuration'}<div class="editor-layout">
+		<div>
+			<form method="POST" action="?/save" use:enhance={enhancing}>
+				<AppFields
+					config={data.app.config}
+					identityLocked={data.identityLocked}
+					values={form && 'values' in form ? (form.values as Record<string, unknown>) : undefined}
+					disabled={busy || active}
+				/>
+				<div class="form-footer">
+					<p>
+						{active
+							? 'Configuration locked during rollout.'
+							: 'Changes apply with your next deployment.'}
+					</p>
+					<button class="button primary" disabled={busy || active}>
+						{busy ? 'Saving…' : 'Save changes'}
+					</button>
+				</div>
+			</form>
+			<RegistryCredentials
+				repository={data.app.config.image}
+				pullSecret={data.app.config.pullSecret}
+				connected={data.kubernetesEnabled}
+				disabled={busy || active}
+				onBusy={(value) => (busy = value)}
+			/>
+		</div>
+		<aside class="editor-help">
+			<h3>Deployment overview</h3>
+			<dl>
+				<dt>Namespace</dt>
+				<dd class="mono">{data.app.config.namespace}</dd>
+				<dt>Domain</dt>
+				<dd>
+					{#if data.app.config.domain}<a
+							href={`https://${data.app.config.domain}`}
+							target="_blank"
+							rel="noreferrer"
+						>
+							{data.app.config.domain}
+						</a>{:else}Internal only{/if}
+				</dd>
+				<dt>Desired replicas</dt>
+				<dd>{data.app.config.replicas}</dd>
+				<dt>Ready pods</dt>
+				<dd>{data.pods.filter((p) => p.ready).length}</dd>
+			</dl>
+			<div class="help-note">
+				Resource values apply to each replica. Rolling updates may temporarily need one additional
+				replica.
+			</div>
+		</aside>
+	</div>
+{:else if tab === 'Deployments'}<section class="panel form-panel">
+		<h2>Deploy an image</h2>
+		<p class="muted">Use the exact digest produced by your container build.</p>
+		<form method="POST" action="?/deploy" use:enhance={enhancing} class="deploy-form">
+			<label>
+				<span class="sr-only">Image digest</span><input
+					name="image"
+					required
+					placeholder={`${data.app.config.image}@sha256:…`}
+					spellcheck="false"
+				/>
+			</label><button class="button primary" disabled={busy || active || !data.kubernetesEnabled}>
+				{active ? 'Rollout in progress' : 'Deploy'}
+			</button>
+		</form>
+		{#if !data.kubernetesEnabled}<p class="muted">Connect Kubernetes to enable deployments.</p>{/if}
+	</section>
+	<section class="panel">
+		<div class="panel-heading">
+			<h2>Deployment history</h2>
+			<span class="muted">Last 100 revisions</span>
+		</div>
+		{#if data.history.length === 0}<div class="empty-state compact">
+				<h3>No deployments yet</h3>
+				<p>Your first rollout and every rollback will appear here.</p>
+			</div>{:else}<div class="revision-list">
+				{#each data.history as revision (revision.id)}<article class="revision">
+						<div>
+							<div class="revision-top">
+								<span class={`status ${revision.status}`}>{revision.status}</span><strong>
+									{revision.rollbackOf ? 'Rollback' : 'Deployment'}
+								</strong><code>{revision.commitSha.slice(0, 7) || revision.id.slice(0, 7)}</code>
+							</div>
+							<p class="digest mono">{revision.image}</p>
+							<p>{revision.message}</p>
+							<small>
+								{new Date(revision.createdAt).toISOString().replace('T', ' ').slice(0, 19)} UTC · {revision
+									.config.replicas} replicas · {revision.config.cpuLimit}m / {revision.config
+									.memoryLimit} MiB
+							</small>
+						</div>
+						{#if revision.status === 'succeeded'}<form
+								method="POST"
+								action="?/rollback"
+								use:enhance={({ cancel }) => {
+									if (!confirm('Restore this revision’s image and configuration?')) {
+										cancel();
+										return;
+									}
+									return enhancing();
+								}}
+							>
+								<input type="hidden" name="revision" value={revision.id} /><button
+									class="button small"
+									disabled={busy || active || !data.kubernetesEnabled}
+								>
+									Roll back
+								</button>
+							</form>{/if}
+					</article>{/each}
+			</div>{/if}
+	</section>
+{:else if tab === 'Logs'}{#if data.clusterError}<div class="alert error">
+			{data.clusterError}
+		</div>{/if}<Logs appId={data.app.id} pods={data.pods} />
+{:else}<section class="panel form-panel">
+		<div class="section-heading">
+			<span class="section-icon">⌘</span>
+			<div>
+				<h2>Connect your pipeline</h2>
+				<p>Build, push, and tell Launchpad which image to deploy.</p>
+			</div>
+		</div>
+		<h3>1. Generate a deployment token</h3>
+		<p class="muted">
+			Store it as <code>DEPLOY_TOKEN</code> in your repository’s GitHub Actions secrets. It can only deploy
+			this app and read its deployment status.
+		</p>
+		<form
+			method="POST"
+			action="?/token"
+			use:enhance={({ cancel }) => {
+				if (!confirm('Generate a new token? Any previous token will stop working.')) {
+					cancel();
+					return;
+				}
+				copied = false;
+				return enhancing();
+			}}
+		>
+			<button class="button" disabled={busy}>Generate / rotate token</button>
+		</form>
+		<hr />
+		<h3>2. Call the deploy endpoint</h3>
+		<p class="muted">
+			Send the pushed image digest. Tags such as <code>latest</code> are not accepted.
+		</p>
+		<pre
+			class="code-block">{`curl --fail-with-body -X POST '${endpoint}' \\\n  -H "Authorization: Bearer $DEPLOY_TOKEN" \\\n  -H 'Content-Type: application/json' \\\n  -d '{"image":"${data.app.config.image}@sha256:<digest>","commitSha":"<git-sha>"}'`}</pre>
+		<p class="muted">
+			A successful request returns HTTP 202 and a deployment ID. Poll the returned <code>
+				statusUrl
+			</code> using the same token until it succeeds or fails.
+		</p>
+		<hr />
+		<h3>3. Keep rollback images available</h3>
+		<p class="muted">
+			Retain previous image digests in your registry. Rollback restores the selected deployment’s
+			configuration; it does not reverse database migrations or application data.
+		</p>
+	</section>{/if}
