@@ -1,6 +1,6 @@
 import { error, json } from '@sveltejs/kit';
 import { requireApp, activeDeployment } from '#lib/server/actions.js';
-import { updateApp } from '#lib/server/db.js';
+import { saveEnvironmentAndRedeploy } from '#lib/server/db.js';
 import { enabled } from '#lib/server/kubernetes.js';
 import {
 	readEnvironment,
@@ -59,11 +59,14 @@ export const POST: RequestHandler = async ({ params, request }) => {
 			'Configuration changed while saving. Reopen the dialog and try again after the rollout finishes.'
 		);
 	try {
-		updateApp(app.id, { ...current.config, envSecret: name });
+		const deployment = saveEnvironmentAndRedeploy(current, name);
+		return json({
+			message: deployment
+				? 'Environment variables saved. Redeployment queued automatically.'
+				: 'Environment variables saved. They will apply on the first deployment.',
+			deploymentId: deployment?.id ?? null
+		});
 	} catch {
-		error(409, 'Could not link environment variables. Reopen the dialog and try again.');
+		error(409, 'Could not save and queue environment changes. Reopen the dialog and try again.');
 	}
-	return json({
-		message: 'Environment variables saved. Deploy a version to apply them to new pods.'
-	});
 };

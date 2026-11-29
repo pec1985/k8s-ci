@@ -243,6 +243,30 @@ export function markDeployment(id: string, status: Deployment['status'], message
 		);
 }
 
+export function saveEnvironmentAndRedeploy(app: AppRecord, envSecret: string) {
+	return db().transaction(() => {
+		const current = getApp(app.id);
+		if (!current || JSON.stringify(current.config) !== JSON.stringify(app.config))
+			throw new ImmutableAppError('App configuration changed. Reload and try again.');
+		const active = db()
+			.query("SELECT id FROM deployments WHERE app_id=? AND status IN ('queued','deploying')")
+			.get(app.id);
+		if (active) throw new ImmutableAppError('Wait for the current rollout before saving.');
+		const previous = db()
+			.query<DeployRow, [string]>(
+				`SELECT * FROM deployments WHERE app_id=?
+				 ORDER BY (status='succeeded') DESC, created_at DESC, rowid DESC LIMIT 1`
+			)
+			.get(app.id);
+		const config = { ...current.config, envSecret };
+		updateApp(app.id, config);
+		if (!previous) return null;
+		if (!immutableImage(config.image, previous.image))
+			throw new ImmutableAppError('The previous deployment must use an immutable image.');
+		return enqueue({ ...current, config }, previous.image, previous.commit_sha);
+	})();
+}
+
 // Explicit bootstrap registration; never called by the public create-app form.
 export function registerController(
 	config: AppConfig,

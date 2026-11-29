@@ -11,7 +11,8 @@ import {
 	history,
 	markDeployment,
 	getDeployment,
-	updateApp
+	updateApp,
+	saveEnvironmentAndRedeploy
 } from '../src/lib/server/db';
 import { manifests, rolloutState } from '../src/lib/server/kubernetes';
 import { reconcile } from '../src/lib/server/controller';
@@ -71,6 +72,51 @@ describe('validation and access control', () => {
 	});
 });
 describe('durable rollout and rollback', () => {
+	test('environment saves redeploy the successful image with new settings and preserve rollback', () => {
+		const { app } = fixture();
+		const original = enqueue(app, digest, 'abcdef0');
+		markDeployment(original.id, 'succeeded', 'Ready');
+		const failed = enqueue(app, `${config.image}@sha256:${'b'.repeat(64)}`);
+		markDeployment(failed.id, 'failed', 'Failed');
+		updateApp(app.id, { ...config, cpuLimit: 1000 });
+		const added = saveEnvironmentAndRedeploy(getApp(app.id)!, 'env-first')!;
+		expect(added).toMatchObject({ image: digest, commitSha: 'abcdef0', status: 'queued' });
+		expect(added.config).toMatchObject({ envSecret: 'env-first', cpuLimit: 1000 });
+		expect(getDeployment(original.id)?.config.envSecret).toBe('');
+		markDeployment(added.id, 'succeeded', 'Ready');
+		const edited = saveEnvironmentAndRedeploy(getApp(app.id)!, 'env-second')!;
+		expect(edited.config.envSecret).toBe('env-second');
+		markDeployment(edited.id, 'succeeded', 'Ready');
+		const removed = saveEnvironmentAndRedeploy(getApp(app.id)!, '')!;
+		expect(removed.config.envSecret).toBe('');
+		expect(getDeployment(added.id)?.config.envSecret).toBe('env-first');
+	});
+	test('environment saves support drafts and retry the first failed image', () => {
+		const { app } = fixture();
+		expect(saveEnvironmentAndRedeploy(app, 'env-draft')).toBeNull();
+		expect(history(app.id)).toHaveLength(0);
+		const job = enqueue(getApp(app.id)!, digest);
+		markDeployment(job.id, 'failed', 'Failed');
+		expect(saveEnvironmentAndRedeploy(getApp(app.id)!, 'env-fixed')?.image).toBe(digest);
+	});
+	test('environment saves reject stale configurations and active rollouts without linking', () => {
+		const { app } = fixture();
+		saveEnvironmentAndRedeploy(app, 'env-first');
+		expect(() => saveEnvironmentAndRedeploy(app, 'env-stale')).toThrow('changed');
+		const current = getApp(app.id)!;
+		enqueue(current, digest);
+		expect(() => saveEnvironmentAndRedeploy(current, 'env-busy')).toThrow('rollout');
+		expect(getApp(app.id)?.config.envSecret).toBe('env-first');
+		expect(history(app.id)).toHaveLength(1);
+	});
+	test('environment linking rolls back if an existing image cannot be redeployed', () => {
+		const { app } = fixture();
+		const job = enqueue(app, 'invalid');
+		markDeployment(job.id, 'failed', 'Failed');
+		expect(() => saveEnvironmentAndRedeploy(app, 'env-new')).toThrow('immutable image');
+		expect(getApp(app.id)?.config.envSecret).toBe('');
+		expect(history(app.id)).toHaveLength(1);
+	});
 	test('prevents competing rollouts and snapshots configuration', () => {
 		const { app } = fixture();
 		const job = enqueue(app, digest);

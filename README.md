@@ -134,8 +134,10 @@ and actual capacity enforcement depend on the cluster's storage provisioner.
 ## Environment variables
 
 On the app page, select **Environment variables** to add, edit, or remove variables.
-Saving prepares the next deployment; it does not restart currently running pods.
-Deploy the current image digest again to apply only environment changes.
+Saving automatically queues a redeployment, including when removing variables. It uses
+the latest successful image digest (or the latest attempted image if none succeeded)
+with the current app settings. Apps without deployment history save variables for their
+first deployment. Wait for any active rollout to finish before saving.
 
 Values are stored in immutable, versioned Kubernetes Secrets in the app namespace.
 SQLite stores only the secret reference. Containers receive them via `envFrom`.
