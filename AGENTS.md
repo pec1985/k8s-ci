@@ -29,9 +29,8 @@ existing Svelte instructions below.
   persistent database, service account, and runtime configuration. Retain idempotent
   requests, restart-safe queue handling, and the one-replica/Recreate checks.
 - Maintain README.md, CONTRIBUTING.md, and SECURITY.md alongside behavior changes.
-  A license has not yet been selected as of the initial implementation. Check for a
-  LICENSE file before describing the project as licensed open source; have the
-  maintainer choose the license rather than assigning one without their instruction.
+  The maintainer selected the MIT License. Preserve the root LICENSE file and its
+  copyright notice, and keep package metadata and documentation consistent with it.
 - Describe release maturity accurately. At initial implementation, type checks,
   unit tests, production build, HTTP smoke tests, and workflow lint passed. A real
   container build and live Kubernetes deployment were not verified. Do not present

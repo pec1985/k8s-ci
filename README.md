@@ -3,8 +3,7 @@
 A small, self-hosted Kubernetes deployment controller. Configure an app, push a
 container image from GitHub Actions, and deploy it with one authenticated HTTP request.
 
-Built with SvelteKit 3, TypeScript, Bun, and SQLite. The project is being prepared for
-open-source release; the maintainer has not selected a license yet.
+Built with SvelteKit 3, TypeScript, Bun, and SQLite. Licensed under the [MIT License](LICENSE).
 
 ## What it does
 
@@ -292,5 +291,4 @@ The app list shows recorded rollout status; pod readiness in the editor reflects
 Kubernetes state. Logs retain a bounded in-browser buffer and reconnect manually after
 five minutes or a pod restart. Historical logs are not stored in SQLite.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Select a license and
-enable private vulnerability reporting before publishing the repository.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Enable private vulnerability reporting before publishing the repository.

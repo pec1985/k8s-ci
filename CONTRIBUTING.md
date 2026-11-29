@@ -18,4 +18,4 @@ fake Kubernetes drivers; never run mutation tests against a contributor's defaul
 Do not commit tokens, kubeconfigs, SQLite databases, private hostnames, or local
 cluster overlays. Describe the behavior and validation in your pull request.
 
-The project license must be selected by the maintainer before a public release.
+This project is licensed under the [MIT License](LICENSE).
