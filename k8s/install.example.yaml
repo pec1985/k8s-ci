@@ -101,6 +101,9 @@ spec:
           env:
             - name: ORIGIN
               value: https://ci.example.com
+            # Bun must trust the mounted cluster CA for Kubernetes API requests.
+            - name: NODE_EXTRA_CA_CERTS
+              value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
             - name: KUBERNETES_ENABLED
               value: 'true'
             - name: K8S_NAMESPACE

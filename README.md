@@ -88,7 +88,8 @@ Before deploying manually:
 6. Review and apply the customized manifest yourself when ready.
 
 Keep exactly **one controller replica/process**, using the `Recreate` strategy and a
-persistent volume for `/data`. SQLite WAL data must not be shared between active
+persistent volume for `/data`. The example also sets `NODE_EXTRA_CA_CERTS` to the
+mounted service-account CA so Bun verifies Kubernetes API TLS. SQLite WAL data must not be shared between active
 controller processes. Hostpath storage is tied to its node; plan backups accordingly.
 Private configuration belongs in ignored `k8s/local/` or an external secret manager.
 
