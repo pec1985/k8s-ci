@@ -188,8 +188,9 @@ per-app `DEPLOY_TOKEN` authorizes the **deployment request**.
 
 `.github/workflows/deploy.yml` runs on pushes to `main` or manual dispatch from `main`.
 It runs the checks, builds the Docker image for `linux/amd64`, publishes
-`ghcr.io/<lowercase-owner>/<lowercase-repository>:sha-<commit>`, and deploys the resulting
-immutable digest through this running service. Change `platforms` for another architecture.
+`ghcr.io/<lowercase-owner>/<lowercase-repository>` with both `sha-<commit>` and `latest`
+tags, and deploys the resulting immutable digest through this running service.
+Change `platforms` for another architecture.
 Third-party Actions are pinned to verified commit SHAs. Publishing uses GitHub's built-in
 `GITHUB_TOKEN` with `packages: write`; no separate registry API key is required for CI.
 

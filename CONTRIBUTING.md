@@ -21,6 +21,9 @@ when an image is available, retaining version checks and active-rollout protecti
 Do not commit tokens, kubeconfigs, SQLite databases, private hostnames, or local
 cluster overlays. Describe the behavior and validation in your pull request.
 
+Release builds from `main` publish both `sha-<commit>` and `latest` image tags.
+Validate workflow changes with `actionlint`; self-deployment uses the image digest.
+
 This project is licensed under the [MIT License](LICENSE).
 
 Resource naming changes must preserve legacy workload names and PVC references.

@@ -45,6 +45,8 @@ that token can execute images from that repository with the controller's permiss
 store it only in trusted CI. The release workflow runs only from `main`, pins third-party
 Actions, and exposes deployment secrets only to its deployment job. Initial installation
 and recovery from an unbootable controller release remain operator tasks.
+Release builds also update the mutable `latest` image tag; self-updates continue to
+use immutable digests.
 
 Workloads for new apps use the validated UI name. Existing apps retain their
 legacy resource identity on upgrade. Ownership checks still use the app ID and

@@ -45,7 +45,9 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
-          tags: ${{ steps.image.outputs.repository }}:sha-${{ github.sha }}
+          tags: |
+            ${{ steps.image.outputs.repository }}:sha-${{ github.sha }}
+            ${{ steps.image.outputs.repository }}:latest
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
