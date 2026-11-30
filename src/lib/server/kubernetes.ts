@@ -1,9 +1,16 @@
 import * as k8s from '@kubernetes/client-node';
-import type { AppRecord, Deployment } from '../model';
+import type { AppConfig, AppRecord, Deployment } from '../model';
 
 export const enabled = () => process.env.KUBERNETES_ENABLED === 'true';
 export const namespace = () => process.env.K8S_NAMESPACE || 'launchpad-apps';
-export const resourceName = (id: string) => `app-${id}`;
+// Credential Secrets keep their ID-based names. Workloads use the UI name unless
+// their persisted snapshot predates name-based resources.
+export const resourceName = (id: string, config?: AppConfig) =>
+	config && !config.legacyResourceName
+		? /^[a-z]/.test(config.name)
+			? config.name
+			: `app-${config.name}`
+		: `app-${id}`;
 export function clients() {
 	if (!enabled())
 		throw new Error('Kubernetes is disabled. Set KUBERNETES_ENABLED=true to enable deployments.');
@@ -20,7 +27,7 @@ export function clients() {
 }
 export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 	const c = revision.config,
-		name = resourceName(revision.appId);
+		name = resourceName(revision.appId, revision.config);
 	const labels = {
 		'app.kubernetes.io/managed-by': 'launchpad',
 		'launchpad/app-id': revision.appId
@@ -163,7 +170,10 @@ export async function applyRevision(revision: Deployment) {
 		const ingress = {
 			apiVersion: 'networking.k8s.io/v1',
 			kind: 'Ingress',
-			metadata: { name: resourceName(revision.appId), namespace: revision.config.namespace }
+			metadata: {
+				name: resourceName(revision.appId, revision.config),
+				namespace: revision.config.namespace
+			}
 		};
 		try {
 			const existing = await objects.read(ingress);
@@ -202,7 +212,7 @@ export function rolloutState(
 export async function inspectRevision(revision: Deployment) {
 	return rolloutState(
 		await clients().apps.readNamespacedDeployment({
-			name: resourceName(revision.appId),
+			name: resourceName(revision.appId, revision.config),
 			namespace: revision.config.namespace
 		}),
 		revision

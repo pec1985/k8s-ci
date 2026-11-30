@@ -177,6 +177,35 @@ try {
 	);
 	await post(path + '?/token', {});
 	assert.equal((await deploy(secret)).status, 401, 'rotated tokens must stop working');
+	const draftResponse = await post('/apps/new', { ...fields, name: 'delete-draft' });
+	assert.equal(draftResponse.status, 303);
+	const draftPath = new URL(draftResponse.headers.get('location')!, origin).pathname;
+	assert.equal(
+		(await post(draftPath + '?/delete', { name: 'wrong', confirmed: 'yes' })).status,
+		409
+	);
+	assert.equal((await post(draftPath + '?/delete', { name: 'delete-draft' })).status, 409);
+	assert.equal(
+		(
+			await post(
+				draftPath + '?/delete',
+				{ name: 'delete-draft', confirmed: 'yes' },
+				{ origin: 'https://untrusted.example' }
+			)
+		).status,
+		403
+	);
+	assert.equal((await get(draftPath)).status, 200);
+	assert.equal(
+		(await post(draftPath + '?/delete', { name: 'delete-draft', confirmed: 'yes' })).status,
+		303
+	);
+	assert.equal((await get(draftPath)).status, 404);
+	assert.equal(
+		(await post(path + '?/delete', { name: fields.name, confirmed: 'yes' })).status,
+		409,
+		'deployed apps require cluster access'
+	);
 	assert.equal((await post('/logout', {})).status, 303);
 	assert.equal((await get('/')).status, 303, 'logout invalidates the session');
 	console.log(

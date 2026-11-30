@@ -45,3 +45,16 @@ that token can execute images from that repository with the controller's permiss
 store it only in trusted CI. The release workflow runs only from `main`, pins third-party
 Actions, and exposes deployment secrets only to its deployment job. Initial installation
 and recovery from an unbootable controller release remain operator tasks.
+
+Workloads for new apps use the validated UI name. Existing apps retain their
+legacy resource identity on upgrade. Ownership checks still use the app ID and
+managed-by labels; matching a resource name alone does not grant ownership.
+
+App deletion requires typing the exact app name and acknowledging permanent deletion
+in Configuration. Active rollouts and controller deletion are blocked. Cleanup removes
+owned Ingresses, Services and Deployments; PVCs, certificates and Secrets are retained
+for manual operator cleanup. Deployment history and the deploy token are removed.
+Failed cleanup keeps the app locked for a deletion retry, including across restarts.
+Deleting deployed apps requires Kubernetes connectivity. Existing installations must
+update the controller Role to grant delete on Deployments and Services as shown in
+`k8s/install.example.yaml`; no delete permission is granted for PVCs or Secrets.

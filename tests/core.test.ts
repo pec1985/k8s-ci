@@ -279,3 +279,44 @@ test('persistent disk creates a retained PVC and uses a single-writer rollout', 
 		'Persistent storage settings are locked'
 	);
 });
+
+test('UI names identify workloads and their disk and ingress references', () => {
+	const { app } = fixture();
+	updateApp(app.id, { ...config, storageGi: 1, domain: 'app.example.com' });
+	const job = enqueue(getApp(app.id)!, digest);
+	const [pvc, deployment, service, ingress] = manifests(job) as any[];
+	expect(pvc.metadata.name).toBe('test-app-data');
+	for (const resource of [deployment, service, ingress])
+		expect(resource.metadata.name).toBe('test-app');
+	expect(deployment.spec.template.spec.volumes[0].persistentVolumeClaim.claimName).toBe(
+		pvc.metadata.name
+	);
+	expect(ingress.spec.rules[0].http.paths[0].backend.service.name).toBe(service.metadata.name);
+	expect(ingress.spec.tls[0].secretName).toBe('test-app-tls');
+	expect(deployment.spec.selector.matchLabels['launchpad/app-id']).toBe(app.id);
+});
+
+test('legacy identity survives config edits, rollouts and rollback snapshots', () => {
+	const { app } = fixture();
+	db()
+		.query(
+			"UPDATE apps SET config=json_set(config, '$.legacyResourceName', json('true')) WHERE id=?"
+		)
+		.run(app.id);
+	updateApp(app.id, { ...config, storageGi: 1 });
+	const job = enqueue(getApp(app.id)!, digest);
+	expect(job.config.legacyResourceName).toBe(true);
+	const resources = manifests(job);
+	expect(resources[0].metadata?.name).toBe(`app-${app.id}-data`);
+	expect(resources[1].metadata?.name).toBe(`app-${app.id}`);
+	markDeployment(job.id, 'succeeded', 'Ready');
+	const rollback = enqueue(getApp(app.id)!, digest, '', job);
+	expect(manifests(rollback)[0].metadata?.name).toBe(`app-${app.id}-data`);
+});
+
+test('numeric-leading UI names use a Service-compatible prefix', () => {
+	const { app } = fixture();
+	updateApp(app.id, { ...config, name: '123-api' });
+	const job = enqueue(getApp(app.id)!, digest);
+	expect(manifests(job).every((r) => r.metadata?.name === 'app-123-api')).toBe(true);
+});

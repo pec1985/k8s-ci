@@ -311,3 +311,19 @@ Kubernetes state. Logs retain a bounded in-browser buffer and reconnect manually
 five minutes or a pod restart. Historical logs are not stored in SQLite.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Enable private vulnerability reporting before publishing the repository.
+
+New apps use their UI name for Kubernetes Deployments, Services, and Ingresses,
+with `-data` and `-tls` suffixes for disks and certificates. Existing apps retain
+their `app-<id>` resource names across upgrades and rollbacks to preserve workload
+and disk identity. Credential Secrets retain ID-based names. Names starting with a number use an
+`app-` prefix (for example, `123-api` becomes `app-123-api`) for Kubernetes Service
+compatibility.
+
+App deletion requires typing the exact app name and acknowledging permanent deletion
+in Configuration. Active rollouts and controller deletion are blocked. Cleanup removes
+owned Ingresses, Services and Deployments; PVCs, certificates and Secrets are retained
+for manual operator cleanup. Deployment history and the deploy token are removed.
+Failed cleanup keeps the app locked for a deletion retry, including across restarts.
+Deleting deployed apps requires Kubernetes connectivity. Existing installations must
+update the controller Role to grant delete on Deployments and Services as shown in
+`k8s/install.example.yaml`; no delete permission is granted for PVCs or Secrets.

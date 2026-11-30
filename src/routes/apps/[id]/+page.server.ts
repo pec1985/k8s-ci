@@ -11,6 +11,7 @@ import {
 import { appPods, enabled } from '#lib/server/kubernetes.js';
 import { requireApp, activeDeployment, mutationError } from '#lib/server/actions.js';
 import type { Actions, PageServerLoad } from './$types';
+import { deleteApp } from '#lib/server/delete-app.js';
 import { saveRegistryCredentials, RegistryError } from '#lib/server/registry.js';
 export const load: PageServerLoad = async ({ params, url }) => {
 	const app = requireApp(params.id);
@@ -33,6 +34,18 @@ export const load: PageServerLoad = async ({ params, url }) => {
 	};
 };
 export const actions: Actions = {
+	delete: async ({ params, request }) => {
+		const form = await request.formData();
+		try {
+			await deleteApp(params.id, String(form.get('name') || ''), form.get('confirmed') === 'yes');
+		} catch {
+			return fail(409, {
+				message:
+					'Could not delete the app. Type its exact name and confirm deletion, wait for active rollouts, and check Kubernetes connectivity, ownership and delete permissions. If cleanup started, retry deletion to finish.'
+			});
+		}
+		redirect(303, '/');
+	},
 	registry: async ({ params, request }) => {
 		const app = requireApp(params.id);
 		if (!enabled())

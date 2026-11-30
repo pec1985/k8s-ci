@@ -29,7 +29,19 @@ export function db() {
  CREATE UNIQUE INDEX IF NOT EXISTS unique_domain ON apps(domain) WHERE domain != '';
  CREATE TABLE IF NOT EXISTS deployments (id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES apps(id), image TEXT NOT NULL, config TEXT NOT NULL, commit_sha TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, rollback_of TEXT);
  CREATE UNIQUE INDEX IF NOT EXISTS one_active_deployment ON deployments(app_id) WHERE status IN ('queued','deploying');
+ CREATE TABLE IF NOT EXISTS app_deletions (app_id TEXT PRIMARY KEY REFERENCES apps(id));
  CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, password_hash TEXT NOT NULL);`);
+	// One-time migration: existing apps and snapshots must keep their Kubernetes
+	// identity, including PVC references. New records use the UI name by default.
+	database.exec(`CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY);`);
+	database.transaction(() => {
+		if (database.query("SELECT name FROM migrations WHERE name='ui-resource-names'").get()) return;
+		for (const table of ['apps', 'deployments'])
+			database.exec(
+				`UPDATE ${table} SET config=json_set(config, '$.legacyResourceName', json('true'))`
+			);
+		database.exec("INSERT INTO migrations VALUES ('ui-resource-names')");
+	})();
 	// Backfill configs written before namespace pinning. Persist once, never derive on reads.
 	const managedNamespace = process.env.K8S_NAMESPACE || 'launchpad-apps';
 	database.transaction(() => {
@@ -80,6 +92,9 @@ type DeployRow = {
 function appRow(r: AppRow): AppRecord {
 	return {
 		id: r.id,
+		...(db().query('SELECT app_id FROM app_deletions WHERE app_id=?').get(r.id)
+			? { deleting: true as const }
+			: {}),
 		config: JSON.parse(r.config),
 		createdAt: r.created_at,
 		updatedAt: r.updated_at
@@ -135,6 +150,8 @@ export function controllerApp() {
 function assertIdentity(id: string, config: AppConfig) {
 	const current = getApp(id);
 	if (!current) throw new Error('App not found');
+	if (current.deleting)
+		throw new ImmutableAppError('App deletion is in progress. Retry deletion to finish.');
 	if (current.config.controller)
 		throw new ImmutableAppError('Use the dedicated controller self-update endpoint.');
 	if (
@@ -160,6 +177,9 @@ function assertIdentity(id: string, config: AppConfig) {
 }
 export function createApp(config: AppConfig) {
 	if (config.controller) throw new Error('Register the controller through the bootstrap script.');
+	// Resource naming is internal and cannot be selected by callers.
+	const { legacyResourceName: _legacy, ...newConfig } = config;
+	config = newConfig;
 	assertAvailable(config);
 	const id = randomBytes(10).toString('hex'),
 		secret = token(),
@@ -171,6 +191,10 @@ export function createApp(config: AppConfig) {
 }
 export function updateApp(id: string, config: AppConfig) {
 	assertIdentity(id, config);
+	const { legacyResourceName: _legacy, ...editable } = config;
+	config = getApp(id)!.config.legacyResourceName
+		? { ...editable, legacyResourceName: true }
+		: editable;
 	if (getApp(id)?.config.namespace !== config.namespace)
 		config = { ...config, pullSecret: '', envSecret: '' };
 	assertAvailable(config, id);
@@ -179,6 +203,7 @@ export function updateApp(id: string, config: AppConfig) {
 		.run(config.name, config.domain, JSON.stringify(config), new Date().toISOString(), id);
 }
 export function rotateToken(id: string) {
+	if (getApp(id)?.deleting) throw new ImmutableAppError('App deletion is in progress.');
 	const secret = token();
 	db().query('UPDATE apps SET token_hash=? WHERE id=?').run(hash(secret), id);
 	return secret;
@@ -187,7 +212,7 @@ export function verifyToken(id: string, secret: string) {
 	const row = db()
 		.query<{ token_hash: string }, [string]>('SELECT token_hash FROM apps WHERE id=?')
 		.get(id);
-	return !!row && equal(row.token_hash, hash(secret));
+	return !!row && !getApp(id)?.deleting && equal(row.token_hash, hash(secret));
 }
 export function history(id: string) {
 	return db()
@@ -307,5 +332,29 @@ export function registerController(
 				null
 			);
 		return id;
+	})();
+}
+
+// Reserve identity durably before any Kubernetes I/O; failed cleanups can be retried.
+export function beginAppDeletion(id: string, name: string, confirmed: boolean) {
+	return db().transaction(() => {
+		const app = getApp(id);
+		if (!app) throw new ImmutableAppError('App not found.');
+		if (app.config.controller)
+			throw new ImmutableAppError('The controller cannot be deleted here.');
+		if (name !== app.config.name || !confirmed)
+			throw new ImmutableAppError('Type the exact app name and confirm deletion.');
+		if (pending().some((d) => d.appId === id))
+			throw new ImmutableAppError('Wait for the current rollout before deleting this app.');
+		db().query('INSERT OR IGNORE INTO app_deletions VALUES (?)').run(id);
+		return getApp(id)!;
+	})();
+}
+export function finishAppDeletion(id: string) {
+	db().transaction(() => {
+		if (!getApp(id)?.deleting) throw new ImmutableAppError('Deletion has not been confirmed.');
+		db().query('DELETE FROM deployments WHERE app_id=?').run(id);
+		db().query('DELETE FROM app_deletions WHERE app_id=?').run(id);
+		db().query('DELETE FROM apps WHERE id=?').run(id);
 	})();
 }

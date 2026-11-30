@@ -22,3 +22,16 @@ Do not commit tokens, kubeconfigs, SQLite databases, private hostnames, or local
 cluster overlays. Describe the behavior and validation in your pull request.
 
 This project is licensed under the [MIT License](LICENSE).
+
+Resource naming changes must preserve legacy workload names and PVC references.
+New workloads use the UI name; credential Secrets remain ID-based. Test both
+naming modes without a live cluster.
+
+App deletion requires typing the exact app name and acknowledging permanent deletion
+in Configuration. Active rollouts and controller deletion are blocked. Cleanup removes
+owned Ingresses, Services and Deployments; PVCs, certificates and Secrets are retained
+for manual operator cleanup. Deployment history and the deploy token are removed.
+Failed cleanup keeps the app locked for a deletion retry, including across restarts.
+Deleting deployed apps requires Kubernetes connectivity. Existing installations must
+update the controller Role to grant delete on Deployments and Services as shown in
+`k8s/install.example.yaml`; no delete permission is granted for PVCs or Secrets.

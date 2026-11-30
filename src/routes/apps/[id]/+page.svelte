@@ -11,7 +11,12 @@
 	let tab = $state('Configuration');
 	let busy = $state(false);
 	let copied = $state(false);
-	let active = $derived(data.history.some((d) => ['queued', 'deploying'].includes(d.status)));
+	let deleting = $state(false);
+	let deleteName = $state('');
+	let deleteConfirmed = $state(false);
+	let active = $derived(
+		!!data.app.deleting || data.history.some((d) => ['queued', 'deploying'].includes(d.status))
+	);
 	let latest = $derived(data.history[0]);
 	let endpoint = $derived(`${data.origin}/api/apps/${data.app.id}/deploy`);
 	const tabs = ['Configuration', 'Deployments', 'Logs', 'Pipeline'];
@@ -109,6 +114,72 @@
 				disabled={busy || active}
 				onBusy={(value) => (busy = value)}
 			/>
+			<section class="panel form-panel">
+				<h2>Delete application</h2>
+				<p>
+					Remove this app, deployment history and deploy token, and delete its Kubernetes workloads.
+					Persistent disks, certificates and Secrets are retained for manual cleanup. This cannot be
+					undone.
+				</p>
+				{#if data.app.deleting}<p role="status">
+						Deletion is incomplete. Other changes are blocked; retry deletion to finish cleanup.
+					</p>{/if}
+				{#if !deleting}
+					<button
+						class="button"
+						type="button"
+						disabled={busy || (active && !data.app.deleting)}
+						onclick={() => (deleting = true)}
+					>
+						Delete app…
+					</button>
+				{:else}
+					<form method="POST" action="?/delete" use:enhance={enhancing}>
+						<label>
+							Type <strong>{data.app.config.name}</strong> to verify the app name
+							<input
+								name="name"
+								bind:value={deleteName}
+								required
+								autocomplete="off"
+								spellcheck="false"
+							/>
+						</label>
+						<label>
+							<input
+								type="checkbox"
+								name="confirmed"
+								value="yes"
+								bind:checked={deleteConfirmed}
+								required
+							/> I understand this permanently deletes the app and stops its workloads.
+						</label>
+						<div class="form-footer">
+							<button
+								class="button"
+								type="button"
+								disabled={busy}
+								onclick={() => {
+									deleting = false;
+									deleteName = '';
+									deleteConfirmed = false;
+								}}
+							>
+								Cancel
+							</button>
+							<button
+								class="button"
+								disabled={busy ||
+									(active && !data.app.deleting) ||
+									deleteName !== data.app.config.name ||
+									!deleteConfirmed}
+							>
+								{busy ? 'Deleting…' : 'Permanently delete app'}
+							</button>
+						</div>
+					</form>
+				{/if}
+			</section>
 		</div>
 		<aside class="editor-help">
 			<h3>Deployment overview</h3>

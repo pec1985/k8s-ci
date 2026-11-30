@@ -18,7 +18,7 @@ test('legacy namespace and environment references are backfilled once across res
 		});
 	try {
 		const seeded = run(
-			`import {db} from ${modulePath}; const d=db(); const config=JSON.stringify({name:'legacy',image:'ghcr.io/example/legacy'}); d.query('INSERT INTO apps VALUES (?,?,?,?,?,?,?)').run('legacy','legacy','',config,'hash','now','now'); d.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)').run('revision','legacy','digest',config,'','succeeded','done','now','now',null);`,
+			`import {db} from ${modulePath}; const d=db(); const config=JSON.stringify({name:'legacy',image:'ghcr.io/example/legacy'}); d.query('INSERT INTO apps VALUES (?,?,?,?,?,?,?)').run('legacy','legacy','',config,'hash','now','now'); d.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)').run('revision','legacy','digest',config,'','succeeded','done','now','now',null); d.exec("DROP TABLE migrations");`,
 			'legacy-ns'
 		);
 		expect(seeded.exitCode).toBe(0);
@@ -26,11 +26,27 @@ test('legacy namespace and environment references are backfilled once across res
 		const migrated = run(read, 'legacy-ns');
 		expect(migrated.exitCode).toBe(0);
 		for (const config of JSON.parse(migrated.stdout.toString()))
-			expect(config).toMatchObject({ namespace: 'legacy-ns', envSecret: '' });
+			expect(config).toMatchObject({
+				namespace: 'legacy-ns',
+				envSecret: '',
+				legacyResourceName: true
+			});
+		const created = run(
+			`import {createApp} from ${modulePath}; import {defaults} from ${JSON.stringify(resolve('src/lib/model.ts'))}; console.log(createApp({...defaults,name:'new-app',image:'ghcr.io/example/new'}).id);`,
+			'legacy-ns'
+		);
+		expect(created.exitCode).toBe(0);
+		const newId = created.stdout.toString().trim();
+		const newRead = run(
+			`import {getApp} from ${modulePath}; console.log(JSON.stringify(getApp(${JSON.stringify(newId)}).config));`,
+			'legacy-ns'
+		);
+		expect(newRead.exitCode).toBe(0);
+		expect(JSON.parse(newRead.stdout.toString()).legacyResourceName).toBeUndefined();
 		const restarted = run(read, 'new-default');
 		expect(restarted.exitCode).toBe(0);
 		for (const config of JSON.parse(restarted.stdout.toString()))
-			expect(config.namespace).toBe('legacy-ns');
+			expect(config).toMatchObject({ namespace: 'legacy-ns', legacyResourceName: true });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

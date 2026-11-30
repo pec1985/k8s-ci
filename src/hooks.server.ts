@@ -36,6 +36,13 @@ export const handle: Handle = async ({ event, resolve }) => {
 			event.url.pathname.endsWith('/environment'))
 	)
 		error(409, 'Use the controller page and dedicated self-update endpoint.');
+	if (
+		appRoute &&
+		getApp(appRoute[1])?.deleting &&
+		!['GET', 'HEAD', 'OPTIONS'].includes(event.request.method) &&
+		!(event.url.pathname === `/apps/${appRoute[1]}` && event.url.searchParams.has('/delete'))
+	)
+		error(409, 'App deletion is in progress. Retry deletion to finish.');
 	const response = await resolve(event);
 	response.headers.set('Cache-Control', 'no-store');
 	response.headers.set('X-Content-Type-Options', 'nosniff');
