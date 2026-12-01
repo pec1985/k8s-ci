@@ -50,7 +50,8 @@ export function db() {
 			for (const [key, value] of [
 				['storageGi', 0],
 				['mountPath', '/data'],
-				['storageClass', '']
+				['storageClass', ''],
+				['workerCommand', '']
 			] as const)
 				database
 					.query(

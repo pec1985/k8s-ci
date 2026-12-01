@@ -105,7 +105,7 @@
 			<span class="section-icon">◫</span>
 			<div>
 				<h2>Compute resources</h2>
-				<p>Requests reserve capacity. Limits cap each replica’s usage.</p>
+				<p>Requests reserve capacity. Limits cap each container’s usage.</p>
 			</div>
 		</div>
 		<label class="replicas-field">
@@ -237,6 +237,21 @@
 				/><small>Uses a TCP readiness check when left blank.</small>
 			</label>
 		</div>
+		<label>
+			Background worker command <span class="optional">Optional</span>
+			<textarea
+				name="workerCommand"
+				rows="3"
+				maxlength="4096"
+				spellcheck="false"
+				value={String(fields.workerCommand ?? '')}
+				placeholder="bun&#10;scripts/worker.ts"></textarea>
+			<small>
+				Enter the executable on the first line and each argument on its own line. Leave empty to
+				disable the worker. Each replica runs one worker with the app image, environment, and
+				compute settings.
+			</small>
+		</label>
 	</section>
 </fieldset>
 

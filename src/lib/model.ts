@@ -16,6 +16,7 @@ export const defaults = {
 	storageGi: 0,
 	mountPath: '/data',
 	storageClass: '',
+	workerCommand: '',
 	healthPath: ''
 };
 const dnsName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -68,6 +69,15 @@ export const configSchema = z
 			.trim()
 			.max(63)
 			.refine((v) => !v || dnsName.test(v), 'Use an existing Kubernetes secret name.'),
+		workerCommand: z
+			.string()
+			.max(4096)
+			.transform((value) => value.replace(/\r\n/g, '\n').trim())
+			.refine(
+				(value) => !value || value.split('\n').every((arg) => arg.trim() && !/[\x00\r]/.test(arg)),
+				'Enter one executable or argument per line. Remove empty lines.'
+			)
+			.default(''),
 		healthPath: z
 			.string()
 			.trim()

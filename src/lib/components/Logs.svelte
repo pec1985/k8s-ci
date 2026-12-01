@@ -3,9 +3,13 @@
 	let {
 		appId,
 		pods
-	}: { appId: string; pods: { name: string; ready: boolean; phase: string; restarts: number }[] } =
-		$props();
+	}: {
+		appId: string;
+		pods: { name: string; hasWorker: boolean; ready: boolean; phase: string; restarts: number }[];
+	} = $props();
 	let selected = $state('');
+	let container = $state('app');
+	let hasWorker = $derived(pods.some((pod) => pod.name === selected && pod.hasWorker));
 	let logs = $state('');
 	let streamStatus = $state('Choose a pod and connect to its log stream.');
 	let connected = $state(false);
@@ -22,7 +26,7 @@
 		logs = '';
 		streamStatus = 'Connecting…';
 		stream = new EventSource(
-			`/api/apps/${appId}/logs?pod=${encodeURIComponent(selected)}&previous=${previous}`
+			`/api/apps/${appId}/logs?pod=${encodeURIComponent(selected)}&previous=${previous}${hasWorker ? '&container=' + container : ''}`
 		);
 		stream.onopen = () => {
 			connected = true;
@@ -55,14 +59,29 @@
 	</div>
 	<div class="logs-toolbar">
 		<label>
-			<span class="sr-only">Pod</span><select bind:value={selected} onchange={disconnect}>
+			<span class="sr-only">Pod</span><select
+				bind:value={selected}
+				onchange={() => {
+					disconnect();
+					container = 'app';
+				}}
+			>
 				<option value="">Select a pod</option>{#each pods as pod (pod.name)}<option
 						value={pod.name}
 					>
 						{pod.name} · {pod.ready ? 'Ready' : pod.phase}
 					</option>{/each}
 			</select>
-		</label><label class="checkbox">
+		</label>
+		{#if hasWorker}
+			<label>
+				<span class="sr-only">Container</span><select bind:value={container} onchange={disconnect}>
+					<option value="app">Web container</option>
+					<option value="worker">Background worker</option>
+				</select>
+			</label>
+		{/if}
+		<label class="checkbox">
 			<input type="checkbox" bind:checked={previous} onchange={disconnect} /> Previous container
 		</label><button
 			class="button small"

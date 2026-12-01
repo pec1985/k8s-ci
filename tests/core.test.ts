@@ -339,3 +339,36 @@ test('numeric-leading UI names use a Service-compatible prefix', () => {
 	const job = enqueue(getApp(app.id)!, digest);
 	expect(manifests(job).every((r) => r.metadata?.name === 'app-123-api')).toBe(true);
 });
+
+test('worker snapshots render the same image and environment with web-only networking and disk', () => {
+	const { app } = fixture();
+	const settings = configSchema.parse({
+		...config,
+		storageGi: 1,
+		envSecret: 'env-v1',
+		workerCommand: 'bun\r\nscripts/jobs with spaces.ts\r\n'
+	});
+	updateApp(app.id, settings);
+	const job = enqueue(getApp(app.id)!, digest);
+	const [, deployment] = manifests(job) as any[];
+	const [web, worker] = deployment.spec.template.spec.containers;
+	expect(worker).toEqual({
+		name: 'worker',
+		command: ['bun', 'scripts/jobs with spaces.ts'],
+		image: digest,
+		imagePullPolicy: 'Always',
+		envFrom: [{ secretRef: { name: 'env-v1' } }],
+		resources: web.resources,
+		securityContext: web.securityContext
+	});
+	markDeployment(job.id, 'succeeded', 'Ready');
+	updateApp(app.id, { ...settings, workerCommand: '' });
+	const cleared = enqueue(getApp(app.id)!, digest);
+	expect((manifests(cleared)[1] as any).spec.template.spec.containers).toHaveLength(1);
+	markDeployment(cleared.id, 'succeeded', 'Ready');
+	const restored = enqueue(getApp(app.id)!, digest, '', job);
+	expect((manifests(restored)[1] as any).spec.template.spec.containers[1]).toEqual(worker);
+	expect(configSchema.safeParse({ ...settings, workerCommand: 'bun\n\nworker.ts' }).success).toBe(
+		false
+	);
+});

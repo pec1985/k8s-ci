@@ -36,6 +36,16 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 	const probe = c.healthPath
 		? { httpGet: { path: c.healthPath, port: c.port } }
 		: { tcpSocket: { port: c.port } };
+	const containerDefaults = {
+		image: revision.image,
+		imagePullPolicy: 'Always',
+		...(c.envSecret ? { envFrom: [{ secretRef: { name: c.envSecret } }] } : {}),
+		resources: {
+			requests: { cpu: `${c.cpuRequest}m`, memory: `${c.memoryRequest}Mi` },
+			limits: { cpu: `${c.cpuLimit}m`, memory: `${c.memoryLimit}Mi` }
+		},
+		securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } }
+	};
 	const deployment: k8s.V1Deployment = {
 		apiVersion: 'apps/v1',
 		kind: 'Deployment',
@@ -66,18 +76,14 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 							...(c.storageGi > 0
 								? { volumeMounts: [{ name: 'data', mountPath: c.mountPath }] }
 								: {}),
-							...(c.envSecret ? { envFrom: [{ secretRef: { name: c.envSecret } }] } : {}),
-							image: revision.image,
-							imagePullPolicy: 'Always',
+							...containerDefaults,
 							ports: [{ name: 'http', containerPort: c.port }],
-							resources: {
-								requests: { cpu: `${c.cpuRequest}m`, memory: `${c.memoryRequest}Mi` },
-								limits: { cpu: `${c.cpuLimit}m`, memory: `${c.memoryLimit}Mi` }
-							},
 							readinessProbe: { ...probe, periodSeconds: 5, failureThreshold: 3 },
-							startupProbe: { ...probe, periodSeconds: 5, failureThreshold: 60 },
-							securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } }
-						}
+							startupProbe: { ...probe, periodSeconds: 5, failureThreshold: 60 }
+						},
+						...(c.workerCommand
+							? [{ ...containerDefaults, name: 'worker', command: c.workerCommand.split('\n') }]
+							: [])
 					]
 				}
 			}
@@ -228,6 +234,7 @@ export async function appPods(app: AppRecord) {
 	});
 	return result.items.map((p) => ({
 		name: p.metadata!.name!,
+		hasWorker: !app.config.controller && !!p.spec?.containers.some((c) => c.name === 'worker'),
 		phase: p.status?.phase || 'Unknown',
 		ready: p.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True') || false,
 		restarts: p.status?.containerStatuses?.reduce((n, c) => n + c.restartCount, 0) || 0

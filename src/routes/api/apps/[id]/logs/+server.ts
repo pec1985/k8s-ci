@@ -7,8 +7,12 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = async ({ params, url, request }) => {
 	const app = requireApp(params.id),
 		pod = url.searchParams.get('pod');
-	if (!pod || !(await appPods(app)).some((p) => p.name === pod))
-		error(404, 'Pod not found for this app');
+	const selected = (await appPods(app)).find((p) => p.name === pod);
+	if (!pod || !selected) error(404, 'Pod not found for this app');
+	const primary = app.config.controller ? process.env.SELF_CONTAINER_NAME || 'launchpad' : 'app';
+	const container = url.searchParams.get('container') ?? primary;
+	if (container !== primary && !(selected.hasWorker && container === 'worker'))
+		error(404, 'Container not found for this pod');
 	const passthrough = new PassThrough();
 	passthrough.setEncoding('utf8');
 	let controller: AbortController | undefined;
@@ -52,18 +56,12 @@ export const GET: RequestHandler = async ({ params, url, request }) => {
 			timeout = setTimeout(finish, 5 * 60_000);
 			request.signal.addEventListener('abort', cleanup, { once: true });
 			void new Log(clients().config)
-				.log(
-					app.config.namespace,
-					pod,
-					app.config.controller ? process.env.SELF_CONTAINER_NAME || 'launchpad' : 'app',
-					passthrough,
-					{
-						follow: true,
-						tailLines: 200,
-						timestamps: true,
-						previous: url.searchParams.get('previous') === 'true'
-					}
-				)
+				.log(app.config.namespace, pod, container, passthrough, {
+					follow: true,
+					tailLines: 200,
+					timestamps: true,
+					previous: url.searchParams.get('previous') === 'true'
+				})
 				.then((c) => {
 					controller = c;
 					if (closed) c.abort();

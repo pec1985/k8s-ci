@@ -94,7 +94,8 @@ try {
 		memoryRequest: '128',
 		memoryLimit: '512',
 		pullSecret: '',
-		healthPath: ''
+		healthPath: '',
+		workerCommand: 'bun\nscripts/jobs.ts'
 	};
 	assert.equal(
 		(await post('/apps/new', fields, { origin: 'https://untrusted.example' })).status,
@@ -128,6 +129,7 @@ try {
 	const stored = testDatabase
 		.query<{ config: string }, [string]>('SELECT config FROM apps WHERE id=?')
 		.get(id!)!;
+	assert.equal(JSON.parse(stored.config).workerCommand, fields.workerCommand);
 	testDatabase
 		.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)')
 		.run(

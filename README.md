@@ -116,6 +116,24 @@ Changing `K8S_NAMESPACE` does not move existing apps: apps and revisions store t
 namespace. Legacy records without a namespace are backfilled once with the configured
 default, so set it to the old deployment namespace before first starting this version.
 
+## Background workers
+
+In **Configuration → Runtime settings → Background worker command**, enter the
+executable on the first line and each argument on its own line. For example:
+
+```text
+bun
+scripts/worker.ts
+```
+
+Save the configuration and deploy an image that contains the worker. Each pod runs one
+`app` container and one `worker` container using the same image reference, environment
+Secret, and per-container CPU and memory settings. The Service, web probes, and
+optional persistent disk target the web container. Rolling updates can briefly run
+old and new workers together. Select a pod and **Background worker** in **Logs** to see
+its output. Clear the command and deploy to remove the worker. Rolling back restores
+the selected revision’s worker configuration.
+
 ## Persistent storage
 
 Set **Persistent disk → Disk size (GiB)** to allocate a volume; `0` leaves storage disabled.

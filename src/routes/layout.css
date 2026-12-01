@@ -489,6 +489,7 @@ label {
 	margin-bottom: 20px;
 }
 input:not([type='checkbox']),
+.form-panel textarea,
 select {
 	display: block;
 	width: 100%;
@@ -501,10 +502,12 @@ select {
 	font-size: 0.85rem;
 	box-shadow: 0 1px 2px #142a4403;
 }
-input::placeholder {
+input::placeholder,
+.form-panel textarea::placeholder {
 	color: #a8afbc;
 }
 input:focus,
+.form-panel textarea:focus,
 select:focus {
 	outline: 0;
 	border-color: #a08ad4;

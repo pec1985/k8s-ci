@@ -61,3 +61,5 @@ Failed cleanup keeps the app locked for a deletion retry, including across resta
 Deleting deployed apps requires Kubernetes connectivity. Existing installations must
 update the controller Role to grant delete on Deployments and Services as shown in
 `k8s/install.example.yaml`; no delete permission is granted for PVCs or Secrets.
+
+Worker commands are stored in SQLite and revision history. Put credentials in the app environment Secret. The worker receives that Secret and runs with the same container security settings as the web process.
