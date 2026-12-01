@@ -77,8 +77,8 @@
 				spellcheck="false"
 			/><small>
 				{identityLocked
-					? 'Repository locked. New image digests can still be deployed.'
-					: 'Repository only. Each deployment supplies an immutable image digest.'}
+					? 'Repository locked. Choose the image version in Deployments.'
+					: 'Repository only. Choose :latest or a digest in Deployments.'}
 			</small>
 		</label>
 		<div class="field-row">

@@ -115,6 +115,9 @@ export function immutableImage(repository: string, image: string) {
 		/^[a-f0-9]{64}$/.test(image.slice(repository.length + 8))
 	);
 }
+export function deployableAppImage(repository: string, image: string) {
+	return image === repository + ':latest' || immutableImage(repository, image);
+}
 export function validationMessage(error: z.ZodError) {
 	return error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(' ');
 }

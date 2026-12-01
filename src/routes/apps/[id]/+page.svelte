@@ -66,7 +66,7 @@
 		<span class="notice-icon">✓</span>
 		<div>
 			<strong>App created</strong>
-			<p>Open Pipeline to generate your deploy token, then deploy your first image digest.</p>
+			<p>Open Deployments to deploy your first image, or open Pipeline to connect CI.</p>
 		</div>
 	</div>{/if}
 {#if form?.secret}<div class="panel secret-box">
@@ -209,19 +209,30 @@
 	</div>
 {:else if tab === 'Deployments'}<section class="panel form-panel">
 		<h2>Deploy an image</h2>
-		<p class="muted">Use the exact digest produced by your container build.</p>
+		<p class="muted">
+			Deploy the latest tag or enter the full image reference with its sha256 digest.
+		</p>
 		<form method="POST" action="?/deploy" use:enhance={enhancing} class="deploy-form">
 			<label>
-				<span class="sr-only">Image digest</span><input
+				<span class="sr-only">Image reference</span><input
 					name="image"
 					required
-					placeholder={`${data.app.config.image}@sha256:…`}
+					value={`${data.app.config.image}:latest`}
 					spellcheck="false"
 				/>
 			</label><button class="button primary" disabled={busy || active || !data.kubernetesEnabled}>
 				{active ? 'Rollout in progress' : 'Deploy'}
 			</button>
 		</form>
+		{#if latest}
+			<form method="POST" action="?/deploy" use:enhance={enhancing} class="deploy-form">
+				<input type="hidden" name="revision" value={latest.id} />
+				<button class="button" disabled={busy || active || !data.kubernetesEnabled}>
+					Redeploy
+				</button>
+				<span class="muted">Pull {latest.image} again using the saved configuration.</span>
+			</form>
+		{/if}
 		{#if !data.kubernetesEnabled}<p class="muted">Connect Kubernetes to enable deployments.</p>{/if}
 	</section>
 	<section class="panel">
@@ -248,7 +259,7 @@
 									.memoryLimit} MiB
 							</small>
 						</div>
-						{#if revision.status === 'succeeded'}<form
+						{#if revision.status === 'succeeded' && !revision.image.endsWith(':latest')}<form
 								method="POST"
 								action="?/rollback"
 								use:enhance={({ cancel }) => {

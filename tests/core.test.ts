@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 process.env.DATABASE_PATH = ':memory:';
-import { configSchema, defaults, immutableImage } from '../src/lib/model';
+import { configSchema, defaults, deployableAppImage, immutableImage } from '../src/lib/model';
 import {
 	createApp,
 	getApp,
@@ -91,6 +91,25 @@ describe('durable rollout and rollback', () => {
 		expect(removed.config.envSecret).toBe('');
 		expect(getDeployment(added.id)?.config.envSecret).toBe('env-first');
 	});
+	test('redeploys latest with a new pod template and a registry check', () => {
+		const { app } = fixture();
+		const image = config.image + ':latest';
+		expect(deployableAppImage(config.image, image)).toBe(true);
+		expect(deployableAppImage(config.image, config.image + ':other')).toBe(false);
+		expect(deployableAppImage(config.image, config.image + '-other:latest')).toBe(false);
+		const first = enqueue(app, image);
+		markDeployment(first.id, 'succeeded', 'Ready');
+		const next = saveEnvironmentAndRedeploy(app, 'env-new')!;
+		expect(next.id).not.toBe(first.id);
+		expect(manifests(next)[0]).toMatchObject({
+			spec: {
+				template: {
+					metadata: { annotations: { 'launchpad/revision': next.id } },
+					spec: { containers: [{ image, imagePullPolicy: 'Always' }] }
+				}
+			}
+		});
+	});
 	test('environment saves support drafts and retry the first failed image', () => {
 		const { app } = fixture();
 		expect(saveEnvironmentAndRedeploy(app, 'env-draft')).toBeNull();
@@ -113,7 +132,7 @@ describe('durable rollout and rollback', () => {
 		const { app } = fixture();
 		const job = enqueue(app, 'invalid');
 		markDeployment(job.id, 'failed', 'Failed');
-		expect(() => saveEnvironmentAndRedeploy(app, 'env-new')).toThrow('immutable image');
+		expect(() => saveEnvironmentAndRedeploy(app, 'env-new')).toThrow('supported image');
 		expect(getApp(app.id)?.config.envSecret).toBe('');
 		expect(history(app.id)).toHaveLength(1);
 	});

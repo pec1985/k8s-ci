@@ -6,6 +6,7 @@ import { dirname } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
 	configSchema,
+	deployableAppImage,
 	immutableImage,
 	type AppConfig,
 	type AppRecord,
@@ -286,8 +287,8 @@ export function saveEnvironmentAndRedeploy(app: AppRecord, envSecret: string) {
 		const config = { ...current.config, envSecret };
 		updateApp(app.id, config);
 		if (!previous) return null;
-		if (!immutableImage(config.image, previous.image))
-			throw new ImmutableAppError('The previous deployment must use an immutable image.');
+		if (!deployableAppImage(config.image, previous.image))
+			throw new ImmutableAppError('The previous deployment must use a supported image from this repository.');
 		return enqueue({ ...current, config }, previous.image, previous.commit_sha);
 	})();
 }

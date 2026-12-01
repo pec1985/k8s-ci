@@ -68,7 +68,7 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 								: {}),
 							...(c.envSecret ? { envFrom: [{ secretRef: { name: c.envSecret } }] } : {}),
 							image: revision.image,
-							imagePullPolicy: 'IfNotPresent',
+							imagePullPolicy: 'Always',
 							ports: [{ name: 'http', containerPort: c.port }],
 							resources: {
 								requests: { cpu: `${c.cpuRequest}m`, memory: `${c.memoryRequest}Mi` },

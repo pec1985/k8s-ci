@@ -135,7 +135,7 @@ and actual capacity enforcement depend on the cluster's storage provisioner.
 
 On the app page, select **Environment variables** to add, edit, or remove variables.
 Saving automatically queues a redeployment, including when removing variables. It uses
-the latest successful image digest (or the latest attempted image if none succeeded)
+the latest successful image reference (or the latest attempted image if none succeeded)
 with the current app settings. Apps without deployment history save variables for their
 first deployment. Wait for any active rollout to finish before saving.
 
@@ -276,8 +276,13 @@ not a credential to be embedded in the deployed application. Store it only in tr
 
 ## Rollouts and rollback
 
-Each deployment snapshots the image digest and full app configuration. A successful
-revision can be rolled back from **Deployments**. Rollback is a new, audited deployment
+In **Deployments**, use the prefilled `:latest` tag or enter a full image digest.
+**Redeploy** queues the last attempted image with the currently saved configuration.
+Each rollout creates new pods that check the registry again. With `:latest`, the tag
+can point to a different build each time a pod starts.
+
+Each deployment snapshots the image reference and full app configuration. A successful
+digest-pinned revision can be rolled back from **Deployments**. Rollback is a new, audited deployment
 using the old snapshot; on success, that snapshot becomes the app's saved configuration.
 The controller preserves pending work across restarts, retries API failures, and fails
 jobs that exceed ten minutes. Stateless rollouts use one surge replica and zero unavailable

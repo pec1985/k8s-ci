@@ -7,7 +7,8 @@ this is not a multi-tenant service for untrusted users or images.
 Use HTTPS, a strong ADMIN_PASSWORD, a dedicated namespace, and the scoped Role
 in the example manifests. Do not grant cluster-admin. Deploy tokens are hashed at
 rest, scoped to one app, and revocable. They authorize deployments of arbitrary
-digests within that app's configured repository. Admin sessions expire after one
+digests within that app's configured repository. Administrators can also deploy `:latest` through the UI. Anyone able to move that tag
+can change the code a new pod runs. Admin sessions expire after one
 day and are invalidated by password changes.
 
 The bundled Role allows get/create/update on Secrets in the dedicated managed

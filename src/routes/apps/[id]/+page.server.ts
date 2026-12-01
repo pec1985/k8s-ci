@@ -1,5 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { configSchema, immutableImage, validationMessage } from '#lib/model.js';
+import { configSchema, deployableAppImage, immutableImage, validationMessage } from '#lib/model.js';
 import {
 	history,
 	updateApp,
@@ -121,13 +121,18 @@ export const actions: Actions = {
 			return fail(503, {
 				message: 'Kubernetes is disabled. Configure the controller before deploying.'
 			});
-		const image = String((await request.formData()).get('image') || '').trim();
-		if (!immutableImage(app.config.image, image))
+		const form = await request.formData();
+		const revision = form.has('revision') ? getDeployment(String(form.get('revision'))) : null;
+		if (form.has('revision') && revision?.appId !== app.id)
+			return fail(400, { message: 'Choose a deployment of this app.' });
+		const reference = revision?.image ?? String(form.get('image') || '').trim();
+		const image = reference === ':latest' ? app.config.image + reference : reference;
+		if (!deployableAppImage(app.config.image, image))
 			return fail(400, {
-				message: 'Use the configured repository followed by @sha256: and a 64-character digest.'
+				message: 'Use :latest or the configured repository with a sha256 digest.'
 			});
 		try {
-			enqueue(app, image);
+			enqueue(app, image, revision?.commitSha);
 		} catch (e) {
 			return fail(409, { message: mutationError(e) });
 		}
@@ -139,6 +144,8 @@ export const actions: Actions = {
 		const previous = getDeployment(String((await request.formData()).get('revision')));
 		if (!previous || previous.appId !== app.id || previous.status !== 'succeeded')
 			return fail(400, { message: 'Choose a successful revision of this app.' });
+		if (!immutableImage(app.config.image, previous.image))
+			return fail(400, { message: 'Rollback requires a revision pinned to a digest.' });
 		try {
 			enqueue(app, previous.image, previous.commitSha, previous);
 		} catch (e) {
