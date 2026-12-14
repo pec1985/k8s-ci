@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
 	configSchema,
@@ -238,7 +239,7 @@ export function pending() {
 }
 export function enqueue(app: AppRecord, image: string, commitSha = '', rollback?: Deployment) {
 	const current = getApp(app.id);
-	if (!current || (!rollback && JSON.stringify(current.config) !== JSON.stringify(app.config)))
+	if (!current || (!rollback && !isDeepStrictEqual(current.config, app.config)))
 		throw new ImmutableAppError('App configuration changed. Reload and try again.');
 	assertIdentity(app.id, rollback?.config || app.config);
 	assertAvailable(rollback?.config || app.config, app.id);
@@ -273,7 +274,7 @@ export function markDeployment(id: string, status: Deployment['status'], message
 export function saveEnvironmentAndRedeploy(app: AppRecord, envSecret: string) {
 	return db().transaction(() => {
 		const current = getApp(app.id);
-		if (!current || JSON.stringify(current.config) !== JSON.stringify(app.config))
+		if (!current || !isDeepStrictEqual(current.config, app.config))
 			throw new ImmutableAppError('App configuration changed. Reload and try again.');
 		const active = db()
 			.query("SELECT id FROM deployments WHERE app_id=? AND status IN ('queued','deploying')")
