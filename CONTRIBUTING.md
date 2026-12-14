@@ -17,6 +17,7 @@ authentication changes, and resource ownership. Tests must use isolated storage 
 fake Kubernetes drivers; never run mutation tests against a contributor's default cluster.
 Environment saves must atomically link the Secret reference and queue a redeployment
 when an image is available, retaining version checks and active-rollout protection.
+Compare stored configuration by value because migrations can change JSON field order.
 
 Do not commit tokens, kubeconfigs, SQLite databases, private hostnames, or local
 cluster overlays. Describe the behavior and validation in your pull request.

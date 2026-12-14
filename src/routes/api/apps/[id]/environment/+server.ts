@@ -1,6 +1,6 @@
 import { error, json } from '@sveltejs/kit';
 import { requireApp, activeDeployment } from '#lib/server/actions.js';
-import { saveEnvironmentAndRedeploy } from '#lib/server/db.js';
+import { ImmutableAppError, saveEnvironmentAndRedeploy } from '#lib/server/db.js';
 import { enabled } from '#lib/server/kubernetes.js';
 import {
 	readEnvironment,
@@ -66,7 +66,8 @@ export const POST: RequestHandler = async ({ params, request }) => {
 				: 'Environment variables saved. They will apply on the first deployment.',
 			deploymentId: deployment?.id ?? null
 		});
-	} catch {
-		error(409, 'Could not save and queue environment changes. Reopen the dialog and try again.');
+	} catch (e) {
+		if (e instanceof ImmutableAppError) error(409, e.message);
+		error(500, 'Could not save and queue environment changes.');
 	}
 };

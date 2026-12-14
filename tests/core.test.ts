@@ -91,6 +91,21 @@ describe('durable rollout and rollback', () => {
 		expect(removed.config.envSecret).toBe('');
 		expect(getDeployment(added.id)?.config.envSecret).toBe('env-first');
 	});
+	test('environment edits redeploy migrated apps with their original workload name', () => {
+		const { app } = fixture();
+		const original = enqueue(app, digest);
+		markDeployment(original.id, 'succeeded', 'Ready');
+		// New config fields are backfilled after the legacy naming flag on older apps.
+		db()
+			.query(
+				"UPDATE apps SET config=json_set(json_remove(config, '$.workerCommand'), '$.legacyResourceName', json('true'), '$.workerCommand', '') WHERE id=?"
+			)
+			.run(app.id);
+		const next = saveEnvironmentAndRedeploy(getApp(app.id)!, 'env-edited')!;
+		expect(next.config).toEqual(getApp(app.id)!.config);
+		expect(next.config.envSecret).toBe('env-edited');
+		expect(manifests(next)[0].metadata?.name).toBe(`app-${app.id}`);
+	});
 	test('redeploys latest with a new pod template and a registry check', () => {
 		const { app } = fixture();
 		const image = config.image + ':latest';

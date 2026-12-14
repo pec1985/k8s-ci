@@ -25,7 +25,8 @@ and secrets out of that namespace. Other registry credentials can be pre-provisi
 and referenced by name. Registry-secret contents are not versioned by deployment rollback. Environment
 variables use immutable per-save Secrets, preserving rollback values. The authenticated
 save automatically queues a redeployment for apps with deployment history; Secret
-linking and queue insertion are atomic, and active rollouts block environment changes. The
+linking and queue insertion are atomic, and active rollouts block environment changes.
+If queueing fails, the app keeps its previous Secret reference. The
 environment dialog returns values only on explicit load; they are never SSR page data
 or SQLite fields. Old environment Secrets are retained and need operator-managed
 retention. Grant the bundled Role only in namespaces trusted for app management;

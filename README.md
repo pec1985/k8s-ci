@@ -155,7 +155,8 @@ On the app page, select **Environment variables** to add, edit, or remove variab
 Saving automatically queues a redeployment, including when removing variables. It uses
 the latest successful image reference (or the latest attempted image if none succeeded)
 with the current app settings. Apps without deployment history save variables for their
-first deployment. Wait for any active rollout to finish before saving.
+first deployment. Apps created before the workload naming change keep their original
+workload name during this redeployment. Wait for any active rollout to finish before saving.
 
 Values are stored in immutable, versioned Kubernetes Secrets in the app namespace.
 SQLite stores only the secret reference. Containers receive them via `envFrom`.
