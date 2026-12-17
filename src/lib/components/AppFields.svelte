@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { defaults, type AppConfig } from '#lib/model.js';
+	import TrafficFields from './TrafficFields.svelte';
 	let {
 		config = defaults,
 		values,
@@ -42,7 +43,7 @@
 				readonly={identityLocked}
 				value={String(fields.name)}
 				required
-				pattern="[a-z0-9][a-z0-9-]*"
+				pattern="[a-z0-9]+(-+[a-z0-9]+)*"
 				maxlength="50"
 				placeholder="my-webapp"
 			/><small>
@@ -58,7 +59,7 @@
 				readonly={identityLocked}
 				required
 				maxlength="63"
-				pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+				pattern="[a-z0-9]+(-+[a-z0-9]+)*"
 				aria-describedby="namespace-help"
 			/>
 			<small id="namespace-help">
@@ -67,27 +68,20 @@
 					: 'Must exist and grant the controller access. Locked after the first deployment.'}
 			</small>
 		</label>
-		<label>
-			Docker registry path <input
-				name="image"
-				readonly={identityLocked}
-				value={String(fields.image)}
-				required
-				placeholder="ghcr.io/your-org/your-app"
-				spellcheck="false"
-			/><small>
-				{identityLocked
-					? 'Repository locked. Choose the image version in Deployments.'
-					: 'Repository only. Choose :latest or a digest in Deployments.'}
-			</small>
-		</label>
-		<div class="field-row">
+		<div class="field-row image-port">
 			<label>
-				Domain <span class="optional">Optional</span><input
-					name="domain"
-					value={String(fields.domain)}
-					placeholder="app.example.com"
-				/><small>Automatic HTTPS with NGINX and Let’s Encrypt.</small>
+				Docker registry path <input
+					name="image"
+					readonly={identityLocked}
+					value={String(fields.image)}
+					required
+					placeholder="ghcr.io/your-org/your-app"
+					spellcheck="false"
+				/><small>
+					{identityLocked
+						? 'Repository locked. Choose the image version in Deployments.'
+						: 'Repository only. Choose :latest or a digest in Deployments.'}
+				</small>
 			</label><label>
 				Container port<input
 					name="port"
@@ -100,6 +94,7 @@
 			</label>
 		</div>
 	</section>
+	<TrafficFields {fields} />
 	<section class="panel form-panel">
 		<div class="section-heading">
 			<span class="section-icon">◫</span>
@@ -256,6 +251,14 @@
 </fieldset>
 
 <style>
+	.image-port {
+		grid-template-columns: 2fr 1fr;
+	}
+	@media (max-width: 600px) {
+		.image-port {
+			grid-template-columns: 1fr;
+		}
+	}
 	.storage-class {
 		margin-top: 20px;
 		margin-bottom: 0;

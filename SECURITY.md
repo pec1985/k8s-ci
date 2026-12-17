@@ -32,6 +32,26 @@ or SQLite fields. Old environment Secrets are retained and need operator-managed
 retention. Grant the bundled Role only in namespaces trusted for app management;
 namespace selection does not automatically create namespaces or expand RBAC.
 
+**Copy all** exposes the current environment values in plain text to the system
+clipboard, including any clipboard history or sync tools. Use a trusted device and
+clear sensitive entries after use. The dialog keeps pasted changes in memory until
+you select **Save variables**. Closing the dialog clears its draft.
+
+## Ingress controls
+
+The community [Ingress NGINX project retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/).
+Use a maintained controller and verify support for each configured annotation.
+Launchpad accepts bounded settings and explicit buffering choices. It does not expose
+arbitrary annotations or NGINX snippets. A successful rollout confirms pod availability
+and cannot verify ingress policy enforcement.
+
+Large requests and long timeouts can consume connections, memory and temporary disk.
+Set application limits too. IP limits depend on trusted client IP forwarding, can
+affect multiple users behind a shared address and apply separately on each ingress
+replica. Internal traffic can reach the Service directly.
+
+## Local access and reporting
+
 Local auth bypass is opt-in, development-only, and limited to localhost hostnames.
 Do not expose the development server to a network. Keep the default Kubernetes-disabled
 mode for UI work. Back up SQLite with an online SQLite backup or while the controller

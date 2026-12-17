@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 process.env.DATABASE_PATH = ':memory:';
-import { configSchema, defaults, deployableAppImage, immutableImage } from '../src/lib/model';
+import {
+	configSchema,
+	defaults,
+	deployableAppImage,
+	immutableImage,
+	trafficMax
+} from '../src/lib/model';
 import {
 	createApp,
 	getApp,
@@ -243,6 +249,105 @@ describe('durable rollout and rollback', () => {
 		expect(rolloutState(d, job).status).toBe('succeeded');
 		d.spec.template.metadata.annotations['launchpad/revision'] = 'different';
 		expect(rolloutState(d, job).status).toBe('failed');
+	});
+});
+
+describe('traffic and uploads', () => {
+	const domain = 'api.example.com';
+	const settings = {
+		maxBodySizeMiB: '128',
+		proxyConnectTimeoutSeconds: '5',
+		proxySendTimeoutSeconds: '90',
+		proxyReadTimeoutSeconds: '300',
+		requestBuffering: 'off',
+		responseBuffering: 'on',
+		requestsPerSecondPerIp: '15',
+		connectionsPerIp: '8'
+	};
+	const inherited = {
+		'cert-manager.io/cluster-issuer': 'letsencrypt-prod',
+		'nginx.ingress.kubernetes.io/ssl-redirect': 'true'
+	};
+
+	test('accepts only positive whole numbers within bounds and explicit buffering choices', () => {
+		for (const [field, max] of Object.entries(trafficMax)) {
+			for (const value of ['1', max, String(max)])
+				expect(
+					configSchema.parse({ ...config, [field]: value })[field as keyof typeof trafficMax]
+				).toBe(Number(value));
+			for (const value of [0, '0', -1, max + 1, '1.5', '12m', '1e2', ' ', true, null])
+				expect(configSchema.safeParse({ ...config, [field]: value }).success).toBe(false);
+		}
+		for (const field of ['requestBuffering', 'responseBuffering']) {
+			for (const value of ['on', 'off', ''])
+				expect(configSchema.safeParse({ ...config, [field]: value }).success).toBe(true);
+			for (const value of ['yes', false, 'off\ncustom-directive'])
+				expect(configSchema.safeParse({ ...config, [field]: value }).success).toBe(false);
+		}
+	});
+
+	test('emits only selected annotations on an ingress and leaves internal traffic alone', () => {
+		const { app } = fixture();
+		const original = enqueue(app, digest);
+		const configured = configSchema.parse({
+			...config,
+			domain,
+			...settings,
+			'nginx.ingress.kubernetes.io/configuration-snippet': 'untrusted'
+		});
+		const resources = manifests({ ...original, config: configured });
+		expect(resources.slice(0, 2)).toEqual(manifests(original));
+		expect(manifests({ ...original, config: { ...configured, domain: '' } })).toEqual(
+			manifests(original)
+		);
+		expect(resources[2].metadata?.annotations).toEqual({
+			...inherited,
+			'nginx.ingress.kubernetes.io/proxy-body-size': '128m',
+			'nginx.ingress.kubernetes.io/proxy-connect-timeout': '5',
+			'nginx.ingress.kubernetes.io/proxy-send-timeout': '90',
+			'nginx.ingress.kubernetes.io/proxy-read-timeout': '300',
+			'nginx.ingress.kubernetes.io/proxy-request-buffering': 'off',
+			'nginx.ingress.kubernetes.io/proxy-buffering': 'on',
+			'nginx.ingress.kubernetes.io/limit-rps': '15',
+			'nginx.ingress.kubernetes.io/limit-connections': '8'
+		});
+		expect(
+			manifests({ ...original, config: { ...config, domain, maxBodySizeMiB: 10 } })[2].metadata
+				?.annotations
+		).toEqual({
+			...inherited,
+			'nginx.ingress.kubernetes.io/proxy-body-size': '10m'
+		});
+	});
+
+	test('clearing, environment redeploys and rollback respect the selected snapshot', async () => {
+		const { app } = fixture();
+		updateApp(app.id, { ...config, domain });
+		const legacy = enqueue(getApp(app.id)!, digest);
+		expect(manifests(legacy)[2].metadata?.annotations).toEqual(inherited);
+		markDeployment(legacy.id, 'succeeded', 'Ready');
+		const custom = configSchema.parse({ ...config, domain, ...settings });
+		updateApp(app.id, custom);
+		const next = saveEnvironmentAndRedeploy(getApp(app.id)!, 'env-first')!;
+		expect(next.config).toEqual({ ...custom, envSecret: 'env-first' });
+		markDeployment(next.id, 'succeeded', 'Ready');
+		const cleared = Object.fromEntries(Object.keys(settings).map((field) => [field, '']));
+		updateApp(app.id, configSchema.parse({ ...next.config, ...cleared }));
+		const reset = enqueue(getApp(app.id)!, digest);
+		expect(manifests(reset)[2].metadata?.annotations).toEqual(inherited);
+		markDeployment(reset.id, 'succeeded', 'Ready');
+		for (const snapshot of [next, legacy]) {
+			enqueue(getApp(app.id)!, digest, '', snapshot);
+			const applied: unknown[] = [];
+			await reconcile({
+				apply: async (job) => {
+					applied.push(manifests(job)[2]);
+				},
+				inspect: async () => ({ status: 'succeeded', message: 'Ready' })
+			});
+			expect(applied).toEqual([manifests(snapshot)[2]]);
+			expect(getApp(app.id)?.config).toEqual(snapshot.config);
+		}
 	});
 });
 

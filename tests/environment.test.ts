@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { CoreV1Api, V1Secret } from '@kubernetes/client-node';
 import { defaults, type AppRecord } from '../src/lib/model';
+import { formatEnvironment, previewEnvironmentPaste } from '../src/lib/environment';
 import {
 	environmentSchema,
 	readEnvironment,
@@ -34,6 +35,96 @@ function fake(existing?: V1Secret, fail = false) {
 	return { client, writes };
 }
 describe('environment variables', () => {
+	test('bulk paste previews additions and updates without changing the open list', () => {
+		const rows = [
+			{ name: 'PORT', value: '3000' },
+			{ name: 'KEEP', value: 'existing' },
+			{ name: '', value: '' }
+		];
+		const pasted = [
+			'  # sample configuration',
+			'',
+			' PORT =4000',
+			'KEEP=existing',
+			'URL=https://api.example.com/?lang=en&filter=x=y#fragment',
+			'SPACES=  keep these  ',
+			'EMPTY=',
+			'TOKEN=abc==',
+			'LITERAL=$PORT',
+			''
+		].join('\r\n');
+		expect(previewEnvironmentPaste(pasted, rows)).toEqual({
+			added: 5,
+			updated: ['PORT'],
+			variables: [
+				{ name: 'PORT', value: '4000' },
+				{ name: 'KEEP', value: 'existing' },
+				{ name: 'URL', value: 'https://api.example.com/?lang=en&filter=x=y#fragment' },
+				{ name: 'SPACES', value: '  keep these  ' },
+				{ name: 'EMPTY', value: '' },
+				{ name: 'TOKEN', value: 'abc==' },
+				{ name: 'LITERAL', value: '$PORT' }
+			]
+		});
+		expect(rows[0].value).toBe('3000');
+		expect(rows).toHaveLength(3);
+	});
+
+	test('copy uses one line per key and round trips multiline and quoted values', () => {
+		const rows = [
+			{ name: 'A', value: 'plain=text' },
+			{ name: 'EMPTY', value: '' },
+			{ name: 'MESSAGE', value: 'line 1\r\nOTHER=two\n"three"\\' },
+			{ name: 'QUOTED', value: '"quoted"' },
+			{ name: 'PATH', value: 'one\\ntwo' },
+			{ name: '__proto__', value: 'literal' }
+		];
+		const copied = formatEnvironment(rows);
+		expect(copied.startsWith('A=plain=text\nEMPTY=\n')).toBe(true);
+		expect(copied.split('\n')).toHaveLength(rows.length);
+		expect(previewEnvironmentPaste(copied, []).variables).toEqual(rows);
+		expect(previewEnvironmentPaste(copied, rows)).toEqual({
+			variables: rows,
+			added: 0,
+			updated: []
+		});
+	});
+
+	test('invalid pastes identify the line without exposing contents or applying partial changes', () => {
+		const rows = [{ name: 'PORT', value: '3000' }];
+		for (const bad of [
+			'private',
+			'=private',
+			'1BAD=private',
+			'PORT=private',
+			'X="private',
+			'X=private\0',
+			'X=' + 'x'.repeat(8193)
+		]) {
+			const result = previewEnvironmentPaste('PORT=4000\n\n' + bad, rows);
+			expect(result.error).toMatch(/line 3/i);
+			expect(result.error).not.toContain('private');
+			expect(result.variables).toBeUndefined();
+			expect(rows[0].value).toBe('3000');
+		}
+		expect(previewEnvironmentPaste('  # empty\n', rows).error).toBeTruthy();
+		expect(previewEnvironmentPaste('PORT=4000', [...rows, ...rows]).error).toBeTruthy();
+		expect(
+			previewEnvironmentPaste('PORT=4000', [{ name: '', value: 'unsaved' }]).error
+		).toBeTruthy();
+	});
+
+	test('bulk validation counts the merged rows and their serialized UTF-8 bytes', () => {
+		const full = Array.from({ length: 100 }, (_, i) => ({ name: 'VAR_' + i, value: '' }));
+		expect(previewEnvironmentPaste('VAR_0=a', full).variables).toHaveLength(100);
+		expect(previewEnvironmentPaste('ONE_MORE=a', full).error).toContain('100');
+		const large = full.slice(0, 7).map((row) => ({ ...row, value: 'é'.repeat(4096) }));
+		expect(previewEnvironmentPaste('ONE_MORE=' + 'x'.repeat(8192), large).error).toContain(
+			'64 KiB'
+		);
+		expect(previewEnvironmentPaste('VAR_0=' + 'x'.repeat(8192), large).variables).toHaveLength(7);
+	});
+
 	test('validates names, duplicate keys, null bytes and payload limits', () => {
 		expect(environmentSchema.safeParse([{ name: 'DATABASE_URL', value: '' }]).success).toBe(true);
 		for (const rows of [

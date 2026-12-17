@@ -19,6 +19,14 @@ Environment saves must atomically link the Secret reference and queue a redeploy
 when an image is available, retaining version checks and active-rollout protection.
 Compare stored configuration by value because migrations can change JSON field order.
 
+Keep the environment editor and the save endpoint on the same validation schema.
+Test bulk changes with dummy values, including multiline round trips and merges that
+exceed the combined limits. Keep clipboard operations in the browser.
+
+Traffic settings are optional in app records and deployment snapshots. Cover old
+snapshots, clearing overrides, rollback and domainless apps when changing them.
+Generate only explicitly supported annotations and preserve HTTPS and cert-manager settings.
+
 Do not commit tokens, kubeconfigs, SQLite databases, private hostnames, or local
 cluster overlays. Describe the behavior and validation in your pull request.
 

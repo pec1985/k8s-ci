@@ -1,9 +1,23 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
+	import { tick } from 'svelte';
+	import {
+		environmentSchema,
+		formatEnvironment,
+		previewEnvironmentPaste,
+		type EnvironmentVariable
+	} from '#lib/environment.js';
 	let { appId, disabled = false }: { appId: string; disabled?: boolean } = $props();
-	type Row = { id: string; name: string; value: string };
+	type Row = EnvironmentVariable & { id: string };
+	function toRow({ name, value }: EnvironmentVariable): Row {
+		return { name, value, id: crypto.randomUUID() };
+	}
 	let dialog: HTMLDialogElement;
 	let rows = $state<Row[]>([]);
+	let mode = $state<'list' | 'paste' | 'copy'>('list');
+	let pasted = $state('');
+	let preview = $derived(pasted ? previewEnvironmentPaste(pasted, rows) : null);
+	let feedback = $state('');
 	let loading = $state(false);
 	let saving = $state(false);
 	let connected = $state(false);
@@ -12,8 +26,60 @@
 	let notice = $state('');
 	let version = '';
 	let request: AbortController | undefined;
+	async function addVariable() {
+		feedback = '';
+		rows = [...rows, toRow({ name: '', value: '' })];
+		await tick();
+		dialog.querySelector<HTMLInputElement>('.variable-row:last-child input')?.focus();
+	}
+	function showList() {
+		mode = 'list';
+		pasted = '';
+	}
+	function startPaste(text = '') {
+		message = feedback = '';
+		mode = 'paste';
+		pasted = text;
+	}
+	function pasteIntoList(event: ClipboardEvent) {
+		if (
+			mode !== 'list' ||
+			loading ||
+			failed ||
+			saving ||
+			event.target instanceof HTMLTextAreaElement
+		)
+			return;
+		const text = event.clipboardData?.getData('text/plain');
+		if (!text?.includes('=')) return;
+		event.preventDefault();
+		startPaste(text);
+	}
+	function applyPaste() {
+		if (!preview?.variables) return;
+		feedback = `${preview.added} added · ${preview.updated.length} updated. Review the list before saving.`;
+		rows = preview.variables.map(toRow);
+		showList();
+	}
+	async function copyAll() {
+		message = feedback = '';
+		const parsed = environmentSchema.safeParse(rows);
+		if (!parsed.success) {
+			message = 'Complete or remove invalid and duplicate rows before copying.';
+			return;
+		}
+		const signal = request?.signal;
+		try {
+			await navigator.clipboard.writeText(formatEnvironment(parsed.data));
+			if (!signal?.aborted) feedback = 'Copied all names and values to the clipboard.';
+		} catch {
+			if (!signal?.aborted) mode = 'copy';
+		}
+	}
 	function clear() {
 		request?.abort();
+		showList();
+		feedback = '';
 		rows = [];
 		message = '';
 	}
@@ -34,10 +100,7 @@
 			if (signal.aborted) return;
 			version = data.version;
 			connected = data.connected;
-			rows = data.variables.map((row: { name: string; value: string }) => ({
-				...row,
-				id: crypto.randomUUID()
-			}));
+			rows = data.variables.map(toRow);
 		} catch (e) {
 			if (!signal.aborted) {
 				failed = true;
@@ -49,6 +112,7 @@
 	}
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
+		if (!connected || saving || disabled || mode !== 'list') return;
 		saving = true;
 		message = '';
 		try {
@@ -88,15 +152,25 @@
 	{@attach attachDialog}
 	onclose={clear}
 	oncancel={(event) => {
-		if (saving) event.preventDefault();
+		if (saving || mode !== 'list') event.preventDefault();
+		if (mode !== 'list') showList();
 	}}
 	aria-labelledby="environment-title"
 >
-	<form onsubmit={save}>
+	<form onsubmit={save} onpaste={pasteIntoList}>
 		<div class="dialog-heading">
 			<div>
-				<h2 id="environment-title">Environment variables</h2>
-				<p class="muted">Applied to every app container on the next deployment.</p>
+				<h2 id="environment-title">
+					Environment variables
+					{#if rows.length && mode === 'list'}<span class="count">{rows.length}</span>{/if}
+				</h2>
+				<p class="muted">
+					{mode === 'paste'
+						? 'Apply your changes to the list, then review and save.'
+						: mode === 'copy'
+							? 'Keep copied values private.'
+							: 'After the first deployment, saving variables queues a redeployment.'}
+				</p>
 			</div>
 			<button
 				type="button"
@@ -110,8 +184,80 @@
 		</div>
 		{#if message}<div class="alert error" role="alert">{message}</div>{/if}
 		{#if loading}<p class="muted">Loading variables…</p>
+		{:else if mode === 'paste'}
+			<label class="bulk">
+				Paste one KEY=VALUE per line
+				<textarea
+					{@attach (element) => element.focus()}
+					bind:value={pasted}
+					aria-describedby="paste-help paste-status"
+					placeholder="LOG_LEVEL=info&#10;PORT=3000"
+					spellcheck="false"
+					autocomplete="off"
+					autocapitalize="off"
+					rows="7"></textarea>
+			</label>
+			<p class="hint" id="paste-help">
+				Matching names update existing values. Other variables stay in the list. Blank lines and
+				lines starting with # are ignored.
+			</p>
+			<div id="paste-status" role="status" class="feedback" class:problem={!!preview?.error}>
+				{#if preview?.error}
+					{preview.error}
+				{:else if preview?.variables}
+					{#if preview.added || preview.updated.length}
+						{preview.added} new · {preview.updated.length} to update
+						{#if preview.updated.length}
+							<span>Updates {preview.updated.join(', ')}</span>
+						{/if}
+					{:else}
+						These variables already match the list.
+					{/if}
+				{/if}
+			</div>
+		{:else if mode === 'copy'}
+			<label class="bulk">
+				Clipboard access is unavailable. Copy these names and values manually.
+				<textarea
+					{@attach (element) => element.select()}
+					value={formatEnvironment(rows)}
+					readonly
+					spellcheck="false"
+					autocomplete="off"
+					rows="7"></textarea>
+			</label>
 		{:else if !failed}
-			<div class="variable-list">
+			<div class="tools">
+				<button
+					class="button small"
+					type="button"
+					disabled={saving || rows.length >= 100}
+					onclick={addVariable}
+					aria-label="Add variable"
+				>
+					Add <span class="long-label">variable</span>
+				</button>
+				<button
+					class="button small"
+					type="button"
+					disabled={saving}
+					onclick={() => startPaste()}
+					aria-label="Paste variables"
+				>
+					Paste <span class="long-label">variables</span>
+				</button>
+				<button
+					class="button small"
+					type="button"
+					disabled={saving || !rows.length}
+					onclick={copyAll}
+					title="Copy all names and values as plain text, including secrets"
+				>
+					Copy all
+				</button>
+			</div>
+			{#if feedback}<p class="feedback" role="status">{feedback}</p>{/if}
+			<div class="variable-list" oninput={() => (feedback = '')}>
 				{#each rows as row (row.id)}<div class="variable-row">
 						<label>
 							Name<input
@@ -137,37 +283,46 @@
 							class="text-button remove"
 							aria-label={`Remove ${row.name || 'variable'}`}
 							disabled={saving}
-							onclick={() => (rows = rows.filter((item) => item.id !== row.id))}
+							onclick={() => {
+								feedback = '';
+								rows = rows.filter((item) => item.id !== row.id);
+							}}
 						>
 							Remove
 						</button>
 					</div>{/each}
 				{#if rows.length === 0}<p class="muted empty-variables">
-						No environment variables configured.
+						Add a variable or paste several KEY=VALUE lines.
 					</p>{/if}
 			</div>
-			<button
-				class="button small"
-				type="button"
-				disabled={saving || rows.length >= 100}
-				onclick={() => (rows = [...rows, { id: crypto.randomUUID(), name: '', value: '' }])}
-			>
-				Add variable
-			</button>
 			{#if !connected}<p class="local-note">
 					Connect Kubernetes to save variables. Local edits are not persisted.
 				</p>{/if}
 		{/if}
 		<div class="dialog-footer">
-			<button type="button" class="button" disabled={saving} onclick={() => dialog.close()}>
-				Cancel
-			</button><button
-				type="submit"
-				class="button primary"
-				disabled={loading || saving || failed || !connected}
-			>
-				{saving ? 'Saving…' : 'Save variables'}
-			</button>
+			{#if mode === 'paste'}
+				<button type="button" class="button" onclick={showList}>Cancel paste</button>
+				<button
+					type="button"
+					class="button primary"
+					disabled={!preview?.variables || (!preview.added && !preview.updated.length)}
+					onclick={applyPaste}
+				>
+					Apply to list
+				</button>
+			{:else if mode === 'copy'}
+				<button type="button" class="button" onclick={showList}>Back to list</button>
+			{:else}
+				<button type="button" class="button" disabled={saving} onclick={() => dialog.close()}>
+					Cancel
+				</button><button
+					type="submit"
+					class="button primary"
+					disabled={loading || saving || disabled || failed || !connected}
+				>
+					{saving ? 'Saving…' : 'Save variables'}
+				</button>
+			{/if}
 		</div>
 	</form>
 </dialog>
@@ -181,7 +336,7 @@
 	}
 	.saved-note {
 		font-size: 0.78rem;
-		color: #358264;
+		color: #297259;
 		max-width: 360px;
 		text-align: right;
 	}
@@ -190,9 +345,8 @@
 		inset: 0;
 		margin: auto;
 		width: min(820px, calc(100vw - 32px));
-		max-height: 85vh;
-		overflow: auto;
-		padding: 28px;
+		max-height: 90dvh;
+		padding: 0;
 		border: 1px solid #dfe4ec;
 		border-radius: 12px;
 		background: white;
@@ -201,6 +355,13 @@
 	}
 	dialog::backdrop {
 		background: #18213170;
+	}
+	form {
+		display: flex;
+		flex-direction: column;
+		max-height: calc(90dvh - 2px);
+		padding: 28px;
+		overflow: auto;
 	}
 	.dialog-heading {
 		display: flex;
@@ -216,10 +377,53 @@
 		font-size: 0.82rem;
 		margin-top: 8px;
 	}
+	.muted,
+	.count,
+	input::placeholder,
+	textarea::placeholder {
+		color: #626e83;
+	}
+	.tools {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+		margin-bottom: 18px;
+	}
+	.tools button {
+		gap: 0.25em;
+	}
+	.tools button:last-child {
+		margin-left: auto;
+	}
+	.bulk {
+		margin-bottom: 10px;
+	}
+	.bulk textarea {
+		line-height: 1.65;
+		font-weight: 400;
+	}
+	.hint,
+	.feedback {
+		color: #59657a;
+		font-size: 0.8rem;
+	}
+	.feedback {
+		color: #297259;
+		margin: 12px 0;
+		overflow-wrap: anywhere;
+	}
+	.feedback span {
+		display: block;
+	}
+	.problem {
+		color: #b2555b;
+	}
 	.variable-list {
-		max-height: 50vh;
+		min-height: min(100px, 20dvh);
+		max-height: 50dvh;
 		overflow: auto;
-		margin-bottom: 20px;
+		padding: 4px;
+		margin: -4px;
 	}
 	.variable-row {
 		display: grid;
@@ -257,7 +461,7 @@
 	}
 	.local-note {
 		font-size: 0.78rem;
-		color: #8a7b9b;
+		color: #716083;
 		margin-top: 18px;
 	}
 	.dialog-footer {
@@ -269,8 +473,21 @@
 		padding-top: 20px;
 	}
 	@media (max-width: 600px) {
-		dialog {
+		form {
 			padding: 20px;
+		}
+		.dialog-heading {
+			gap: 8px;
+		}
+		.dialog-heading h2 {
+			font-size: 1.04rem;
+		}
+		.long-label {
+			display: none;
+		}
+		.tools button {
+			flex: 1;
+			padding-inline: 8px;
 		}
 		.variable-row {
 			grid-template-columns: 1fr;

@@ -12,12 +12,13 @@ Built with SvelteKit 3, TypeScript, Bun, and SQLite. Licensed under the [MIT Lic
   and limits, image pull secret, optional persistent disk, and health endpoint.
 - Creates Deployments and ClusterIP Services in each app’s selected namespace.
 - Adds NGINX Ingress and Let’s Encrypt TLS through an existing cert-manager issuer.
+- Sets per-app upload limits, proxy timeouts, streaming and per-IP limits.
 - Accepts per-app tokens and immutable image digests from CI.
 - Persists a deployment queue and resumes interrupted reconciliation after restart.
 - Tracks rollout success/failure and keeps configuration snapshots for rollback.
 - Streams stdout/stderr from a selected pod, including previous-container logs.
 - Protects the UI with an admin password and expiring sessions.
-- Edits environment variables in a dialog, storing versioned Kubernetes Secrets for rollback.
+- Edits or pastes environment variables in a dialog, storing versioned Kubernetes Secrets for rollback.
 
 ## Local development
 
@@ -116,6 +117,30 @@ Changing `K8S_NAMESPACE` does not move existing apps: apps and revisions store t
 namespace. Legacy records without a namespace are backfilled once with the configured
 default, so set it to the old deployment namespace before first starting this version.
 
+## Traffic and uploads
+
+Open **Configuration → Traffic & uploads** and set a domain. For an API that accepts
+a 25 MiB file, try **26 MiB** as the upload limit to leave room for multipart data.
+The limit covers the entire HTTP request body, including every file and form field.
+Check the limits in your application and any upstream proxies as well.
+
+| Setting        | What it controls                                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Upload limit   | Maximum request body, 1–10,240 MiB. Oversized requests can receive HTTP 413.                                                                      |
+| Proxy timeouts | Time to connect to the app (1–75 seconds) and time between sends or reads (1–3,600 seconds each).                                                 |
+| Streaming      | Stream requests to process uploads as they arrive. Stream responses for server-sent events or live output. Each direction can also use buffering. |
+| Per-IP limits  | Requests per second (1–10,000) and concurrent connections (1–65,535) per client IP on each ingress replica. Short bursts may be allowed.          |
+
+Save and deploy to apply changes. Clear an individual field or select **Ingress default**
+to remove its override. **Reset traffic settings to defaults** clears all eight overrides
+and keeps the domain. Rollback restores the selected revision’s settings. Apps without
+a domain retain their settings for later and have no Ingress. Internal Service traffic
+bypasses these controls.
+
+These settings use the [ingress-nginx annotations](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/).
+Check that the controller behind `K8S_INGRESS_CLASS` supports them. Other controllers
+may ignore them. See [SECURITY.md](SECURITY.md) for controller maintenance and limits.
+
 ## Background workers
 
 In **Configuration → Runtime settings → Background worker command**, enter the
@@ -152,6 +177,27 @@ and actual capacity enforcement depend on the cluster's storage provisioner.
 ## Environment variables
 
 On the app page, select **Environment variables** to add, edit, or remove variables.
+Use **Paste variables** or paste directly into the open dialog. Paste into a **Value**
+field to edit just that value. A list has one assignment per line.
+
+```text
+LOG_LEVEL=info
+API_URL=https://api.example.com/search?sort=name
+OPTIONAL_LABEL=
+```
+
+Review the count and names of updates, then choose **Apply to list**. Matching names
+replace values in place and new names are appended. Other variables stay unchanged.
+Only **Save variables** sends the list to the server. **Copy all** copies the current
+list, including unsaved edits and secret values. If the browser blocks clipboard
+access, select and copy the displayed text manually.
+
+Blank lines and lines beginning with `#` are ignored. The first `=` separates the
+name from the value. Additional `=` signs, inline `#` characters and spaces in values
+are preserved. Double-quoted values use JSON escapes, so `MESSAGE="first\nsecond"`
+stores two lines. Copying escapes multiline values automatically. There is no shell
+expansion. Invalid lines and duplicate names within a paste block the entire paste.
+
 Saving automatically queues a redeployment, including when removing variables. It uses
 the latest successful image reference (or the latest attempted image if none succeeded)
 with the current app settings. Apps without deployment history save variables for their

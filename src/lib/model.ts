@@ -20,6 +20,28 @@ export const defaults = {
 	healthPath: ''
 };
 const dnsName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+export const trafficMax = {
+	maxBodySizeMiB: 10240,
+	proxyConnectTimeoutSeconds: 75,
+	proxySendTimeoutSeconds: 3600,
+	proxyReadTimeoutSeconds: 3600,
+	requestsPerSecondPerIp: 10000,
+	connectionsPerIp: 65535
+};
+
+// Empty controls and snapshots from before traffic settings both inherit ingress defaults.
+function optionalLimit(max: number) {
+	return z.preprocess((value) => {
+		if (value === '') return undefined;
+		return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+	}, z.int().min(1).max(max).optional());
+}
+const buffering = z.preprocess(
+	(value) => (value === '' ? undefined : value),
+	z.enum(['on', 'off']).optional()
+);
+
 export const configSchema = z
 	.object({
 		namespace: z.string().min(1).max(63).regex(dnsName, 'Use a valid Kubernetes namespace.'),
@@ -38,6 +60,14 @@ export const configSchema = z
 				(v) => !v || /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(v),
 				'Enter a domain without https:// or a path.'
 			),
+		maxBodySizeMiB: optionalLimit(trafficMax.maxBodySizeMiB),
+		proxyConnectTimeoutSeconds: optionalLimit(trafficMax.proxyConnectTimeoutSeconds),
+		proxySendTimeoutSeconds: optionalLimit(trafficMax.proxySendTimeoutSeconds),
+		proxyReadTimeoutSeconds: optionalLimit(trafficMax.proxyReadTimeoutSeconds),
+		requestsPerSecondPerIp: optionalLimit(trafficMax.requestsPerSecondPerIp),
+		connectionsPerIp: optionalLimit(trafficMax.connectionsPerIp),
+		requestBuffering: buffering,
+		responseBuffering: buffering,
 		image: z
 			.string()
 			.trim()
