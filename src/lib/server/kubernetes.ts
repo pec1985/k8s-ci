@@ -25,6 +25,27 @@ export function clients() {
 		core: config.makeApiClient(k8s.CoreV1Api)
 	};
 }
+function ingressAnnotations(config: AppConfig) {
+	const annotations: Record<string, string> = {
+		'cert-manager.io/cluster-issuer': process.env.K8S_CLUSTER_ISSUER || 'letsencrypt-prod',
+		'nginx.ingress.kubernetes.io/ssl-redirect': 'true'
+	};
+	const overrides = {
+		'proxy-body-size': config.maxBodySizeMiB && `${config.maxBodySizeMiB}m`,
+		'proxy-connect-timeout': config.proxyConnectTimeoutSeconds,
+		'proxy-send-timeout': config.proxySendTimeoutSeconds,
+		'proxy-read-timeout': config.proxyReadTimeoutSeconds,
+		'proxy-request-buffering': config.requestBuffering,
+		'proxy-buffering': config.responseBuffering,
+		'limit-rps': config.requestsPerSecondPerIp,
+		'limit-connections': config.connectionsPerIp
+	};
+	for (const [key, value] of Object.entries(overrides)) {
+		if (value) annotations[`nginx.ingress.kubernetes.io/${key}`] = String(value);
+	}
+	return annotations;
+}
+
 export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 	const c = revision.config,
 		name = resourceName(revision.appId, revision.config);
@@ -118,10 +139,7 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 			kind: 'Ingress',
 			metadata: {
 				...metadata,
-				annotations: {
-					'cert-manager.io/cluster-issuer': process.env.K8S_CLUSTER_ISSUER || 'letsencrypt-prod',
-					'nginx.ingress.kubernetes.io/ssl-redirect': 'true'
-				}
+				annotations: ingressAnnotations(c)
 			},
 			spec: {
 				ingressClassName: process.env.K8S_INGRESS_CLASS || 'nginx',

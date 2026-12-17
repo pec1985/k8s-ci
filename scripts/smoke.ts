@@ -101,11 +101,30 @@ try {
 		(await post('/apps/new', fields, { origin: 'https://untrusted.example' })).status,
 		403
 	);
-	const created = await post('/apps/new', fields);
+	const traffic = {
+		domain: 'api.example.com',
+		maxBodySizeMiB: '128',
+		proxyReadTimeoutSeconds: '240',
+		responseBuffering: 'off',
+		requestsPerSecondPerIp: '10'
+	};
+	assert.equal(
+		(await post('/apps/new', { ...fields, ...traffic, maxBodySizeMiB: '0' })).status,
+		400
+	);
+	const created = await post('/apps/new', { ...fields, ...traffic });
 	assert.equal(created.status, 303);
 	const path = created.headers.get('location')!.split('?')[0];
 	assert.match(path, /^\/apps\/[a-f0-9]+$/);
-	const id = path.split('/').at(-1);
+	const id = path.split('/').at(-1)!;
+	const testDatabase = new Database(join(directory, 'smoke.sqlite'));
+	const readConfig = () =>
+		testDatabase.query<{ config: string }, [string]>('SELECT config FROM apps WHERE id=?').get(id)!
+			.config;
+	const initial = JSON.parse(readConfig());
+	assert.equal(initial.maxBodySizeMiB, 128);
+	assert.equal(initial.responseBuffering, 'off');
+	assert.equal(initial.requestsPerSecondPerIp, 10);
 	assert.equal((await get(path)).status, 200);
 	assert.equal((await post('/apps/new', fields)).status, 409);
 	const dummyRegistryToken = 'ghp_' + 'smoketest'.repeat(5);
@@ -119,24 +138,35 @@ try {
 		'registry tokens must never be echoed'
 	);
 	assert.equal((await post(path + '?/save', { ...fields, cpuLimit: '50' })).status, 400);
-	assert.equal((await post(path + '?/save', { ...fields, cpuLimit: '750' })).status, 200);
+	assert.equal(
+		(await post(path + '?/save', { ...fields, ...traffic, requestBuffering: 'invalid' })).status,
+		400
+	);
+	assert.deepEqual(
+		JSON.parse(readConfig()),
+		initial,
+		'invalid changes must not affect stored settings'
+	);
+	assert.equal(
+		(await post(path + '?/save', { ...fields, ...traffic, cpuLimit: '750', maxBodySizeMiB: '64' }))
+			.status,
+		200
+	);
 	const environmentResponse = await get(`/api/apps/${id}/environment`);
 	assert.equal(environmentResponse.status, 200);
 	assert.deepEqual((await environmentResponse.json()).variables, []);
 	assert.equal((await post(`/api/apps/${id}/environment`, {})).status, 503);
 	// Seed only a failed history record in this test's temporary database; never contact Kubernetes.
-	const testDatabase = new Database(join(directory, 'smoke.sqlite'));
-	const stored = testDatabase
-		.query<{ config: string }, [string]>('SELECT config FROM apps WHERE id=?')
-		.get(id!)!;
-	assert.equal(JSON.parse(stored.config).workerCommand, fields.workerCommand);
+	const stored = readConfig();
+	assert.equal(JSON.parse(stored).workerCommand, fields.workerCommand);
+	assert.equal(JSON.parse(stored).maxBodySizeMiB, 64);
 	testDatabase
 		.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)')
 		.run(
 			'smoke-revision',
-			id!,
+			id,
 			fields.image + '@sha256:' + 'a'.repeat(64),
-			stored.config,
+			stored,
 			'',
 			'failed',
 			'Test-only failed deployment',
@@ -144,7 +174,6 @@ try {
 			new Date().toISOString(),
 			null
 		);
-	testDatabase.close();
 	for (const changed of [
 		{ name: 'renamed' },
 		{ image: 'ghcr.io/example/other' },
@@ -152,9 +181,23 @@ try {
 	])
 		assert.equal((await post(path + '?/save', { ...fields, ...changed })).status, 409);
 	assert.equal(
-		(await post(path + '?/save', { ...fields, replicas: '2', cpuLimit: '1000' })).status,
+		(
+			await post(path + '?/save', {
+				...fields,
+				...traffic,
+				replicas: '2',
+				cpuLimit: '1000',
+				maxBodySizeMiB: '',
+				responseBuffering: ''
+			})
+		).status,
 		200
 	);
+	const edited = JSON.parse(readConfig());
+	assert.equal(edited.maxBodySizeMiB, undefined);
+	assert.equal(edited.responseBuffering, undefined);
+	assert.equal(edited.proxyReadTimeoutSeconds, 240);
+	testDatabase.close();
 	const tokenResponse = await post(
 		path + '?/token',
 		{},
