@@ -1,32 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { z } from 'zod';
+import { environmentSchema, type EnvironmentVariable } from '../environment';
 import type { CoreV1Api } from '@kubernetes/client-node';
 import type { AppRecord } from '../model';
 import { clients, enabled, resourceName } from './kubernetes';
 
-export const environmentSchema = z
-	.array(
-		z.object({
-			name: z
-				.string()
-				.regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-				.max(253),
-			value: z
-				.string()
-				.max(8192)
-				.refine((value) => !value.includes('\0'))
-		})
-	)
-	.max(100)
-	.refine(
-		(rows) => new Set(rows.map((row) => row.name)).size === rows.length,
-		'Variable names must be unique.'
-	)
-	.refine(
-		(rows) => Buffer.byteLength(JSON.stringify(rows)) <= 65536,
-		'Environment variables must fit within 64 KiB.'
-	);
-export type EnvironmentVariable = z.infer<typeof environmentSchema>[number];
+export { environmentSchema, type EnvironmentVariable };
 export class EnvironmentError extends Error {}
 type SecretClient = Pick<CoreV1Api, 'readNamespacedSecret' | 'createNamespacedSecret'>;
 export async function readEnvironment(
