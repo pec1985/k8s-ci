@@ -52,6 +52,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
 	if (
 		activeDeployment(app.id) ||
 		current.config.envSecret !== body.version ||
+		current.config.image !== app.config.image ||
 		current.config.namespace !== app.config.namespace
 	)
 		error(
@@ -63,7 +64,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
 		return json({
 			message: deployment
 				? 'Environment variables saved. Redeployment queued automatically.'
-				: 'Environment variables saved. They will apply on the first deployment.',
+				: 'Environment variables saved. They will apply on the next deployment.',
 			deploymentId: deployment?.id ?? null
 		});
 	} catch (e) {

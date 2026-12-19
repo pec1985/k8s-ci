@@ -79,7 +79,7 @@
 					spellcheck="false"
 				/><small>
 					{identityLocked
-						? 'Repository locked. Choose the image version in Deployments.'
+						? 'Change the repository or choose a version in Deployments.'
 						: 'Repository only. Choose :latest or a digest in Deployments.'}
 				</small>
 			</label><label>

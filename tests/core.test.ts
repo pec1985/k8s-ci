@@ -9,6 +9,7 @@ import {
 } from '../src/lib/model';
 import {
 	createApp,
+	changeRepository,
 	getApp,
 	verifyToken,
 	rotateToken,
@@ -348,6 +349,42 @@ describe('traffic and uploads', () => {
 			expect(applied).toEqual([manifests(snapshot)[2]]);
 			expect(getApp(app.id)?.config).toEqual(snapshot.config);
 		}
+	});
+});
+
+describe('repository changes', () => {
+	test('retains the app, token, secrets and history across an owner rename', () => {
+		const settings = { ...config, pullSecret: 'pull', envSecret: 'env', storageGi: 2 };
+		const { id, secret } = createApp(settings);
+		const original = getApp(id)!;
+		const job = enqueue(original, digest);
+		const next = 'ghcr.io/renamed/app';
+		const change = () => changeRepository(id, config.image, next);
+		expect(change).toThrow('rollout');
+		markDeployment(job.id, 'deploying', 'Starting');
+		expect(change).toThrow('rollout');
+		markDeployment(job.id, 'succeeded', 'Ready');
+		const snapshot = getDeployment(job.id)!;
+		change();
+		const updated = getApp(id)!;
+		expect(updated.config).toEqual({ ...settings, image: next });
+		expect(verifyToken(id, secret)).toBe(true);
+		expect(history(id)).toEqual([snapshot]);
+		expect(change).toThrow('changed');
+		expect(() => enqueue(original, digest)).toThrow('changed');
+		expect(() => enqueue(updated, digest, '', snapshot)).toThrow('locked');
+		expect(saveEnvironmentAndRedeploy(updated, 'env-new')).toBeNull();
+		const release = enqueue(getApp(id)!, next + '@sha256:' + 'b'.repeat(64));
+		markDeployment(release.id, 'succeeded', 'Ready');
+		expect(saveEnvironmentAndRedeploy(getApp(id)!, 'env-next')?.image).toBe(release.image);
+	});
+	test('validates paths and unlinks only registry credentials when moving hosts', () => {
+		const { id } = createApp({ ...config, pullSecret: 'pull', envSecret: 'env' });
+		expect(() => changeRepository(id, config.image, 'ghcr.io/example/app:latest')).toThrow();
+		expect(
+			changeRepository(id, config.image, 'registry.example.org/org/app').clearedPullSecret
+		).toBe(true);
+		expect(getApp(id)?.config).toMatchObject({ pullSecret: '', envSecret: 'env' });
 	});
 });
 

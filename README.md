@@ -105,11 +105,17 @@ Choose a namespace when creating an app. `K8S_NAMESPACE` supplies the default, n
 restriction. The namespace must already exist and have the controller RoleBinding;
 the app does not create namespaces or grant itself cluster-wide permissions.
 
-Name, namespace, and image repository can be edited while an app is a draft. They
-become immutable as soon as the first deployment is queued, including if that rollout
-fails, because resources may already exist. Locks are enforced by the server. Domain,
-port, replicas, resource settings, health path, registry credentials and environment
-variables remain editable between rollouts. New image digests still use the same repository.
+The server locks the name and namespace when the first deployment is queued, even
+if that rollout fails. Draft apps can edit the image repository in Configuration.
+
+To move an existing app after a registry or owner rename, open **Deployments →
+Change repository**. Enter the new path (for example `ghcr.io/new-owner/app`)
+without a scheme, tag or digest and select **Save repository**. Wait for any active
+rollout to finish first. Saving preserves the running workload, app ID, deployment
+token, environment and revision history. A registry host change unlinks the image
+pull secret without deleting it. Verify access to the new package, then deploy its
+digest or rerun the CI deployment job. Only revisions from the current repository
+can be redeployed or rolled back.
 
 Changing a draft's namespace clears its pull-secret and environment-secret references.
 Reconfigure them in the new namespace. Existing Secrets are not moved or deleted.
@@ -199,9 +205,9 @@ stores two lines. Copying escapes multiline values automatically. There is no sh
 expansion. Invalid lines and duplicate names within a paste block the entire paste.
 
 Saving automatically queues a redeployment, including when removing variables. It uses
-the latest successful image reference (or the latest attempted image if none succeeded)
-with the current app settings. Apps without deployment history save variables for their
-first deployment. Apps created before the workload naming change keep their original
+the latest successful image from the configured repository (or its latest attempted
+image if none succeeded) with the current app settings. Without a matching revision,
+variables are saved for the next deployment. Apps created before the workload naming change keep their original
 workload name during this redeployment. Wait for any active rollout to finish before saving.
 
 Values are stored in immutable, versioned Kubernetes Secrets in the app namespace.

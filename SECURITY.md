@@ -11,6 +11,11 @@ digests within that app's configured repository. Administrators can also deploy 
 can change the code a new pod runs. Admin sessions expire after one
 day and are invalidated by password changes.
 
+Changing the image repository in Deployments changes which images the existing
+deployment token authorizes. Verify the publisher and package permissions before
+saving. Rotate the token if the former publisher or pipeline should lose access.
+The running workload keeps its current image until the next deployment.
+
 The bundled Role allows get/create/update on Secrets in the dedicated managed
 namespace to support per-app GHCR credentials. The registry form checks ownership
 labels and secret type before replacing an existing secret. It never returns token

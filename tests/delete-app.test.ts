@@ -7,6 +7,7 @@ import {
 	getApp,
 	enqueue,
 	updateApp,
+	changeRepository,
 	verifyToken,
 	beginAppDeletion,
 	finishAppDeletion,
@@ -39,6 +40,7 @@ test('deletion reservation revokes tokens, blocks mutations and supports retry',
 	expect(verifyToken(id, secret)).toBe(false);
 	expect(() => enqueue(app, image)).toThrow('deletion');
 	expect(() => updateApp(id, config)).toThrow('deletion');
+	expect(() => changeRepository(id, config.image, 'ghcr.io/renamed/app')).toThrow('deletion');
 	expect(beginAppDeletion(id, config.name, true).deleting).toBe(true);
 	finishAppDeletion(id);
 	expect(getApp(id)).toBeNull();

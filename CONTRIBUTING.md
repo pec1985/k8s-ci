@@ -33,6 +33,10 @@ cluster overlays. Describe the behavior and validation in your pull request.
 Manual deployments support the configured repository’s `:latest` tag. Keep the CI API,
 controller self-updates, and rollback targets pinned to digests.
 
+Keep repository changes in the dedicated administrator action. Test stale forms,
+active rollouts, controller and deletion locks, and revisions from previous repositories.
+Ordinary configuration saves and rollbacks must preserve the repository lock.
+
 Release builds from `main` publish both `sha-<commit>` and `latest` image tags.
 Validate workflow changes with `actionlint`; self-deployment uses the image digest.
 

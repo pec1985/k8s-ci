@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { immutableImage, deployableAppImage } from '#lib/model.js';
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
@@ -212,19 +213,43 @@
 		<p class="muted">
 			Deploy the latest tag or enter the full image reference with its sha256 digest.
 		</p>
-		<form method="POST" action="?/deploy" use:enhance={enhancing} class="deploy-form">
-			<label>
-				<span class="sr-only">Image reference</span><input
-					name="image"
-					required
-					value={`${data.app.config.image}:latest`}
-					spellcheck="false"
-				/>
-			</label><button class="button primary" disabled={busy || active || !data.kubernetesEnabled}>
-				{active ? 'Rollout in progress' : 'Deploy'}
-			</button>
-		</form>
-		{#if latest}
+		{#key data.app.config.image}
+			<form method="POST" action="?/deploy" use:enhance={enhancing} class="deploy-form">
+				<label>
+					<span class="sr-only">Image reference</span><input
+						name="image"
+						required
+						value={`${data.app.config.image}:latest`}
+						spellcheck="false"
+					/>
+				</label><button class="button primary" disabled={busy || active || !data.kubernetesEnabled}>
+					{active ? 'Rollout in progress' : 'Deploy'}
+				</button>
+			</form>
+			<details>
+				<summary>Change repository</summary>
+				<p class="muted">
+					Only images from the new repository can be deployed or rolled back. History and the
+					deployment token are retained. Changing the registry host unlinks the image pull secret.
+				</p>
+				<form method="POST" action="?/repository" use:enhance={enhancing} class="deploy-form">
+					<input type="hidden" name="currentRepository" value={data.app.config.image} />
+					<label>
+						Image repository
+						<input
+							name="repository"
+							required
+							maxlength="240"
+							spellcheck="false"
+							value={data.app.config.image}
+							disabled={busy || active}
+						/>
+					</label>
+					<button class="button" disabled={busy || active}>Save repository</button>
+				</form>
+			</details>
+		{/key}
+		{#if latest && deployableAppImage(data.app.config.image, latest.image)}
 			<form method="POST" action="?/deploy" use:enhance={enhancing} class="deploy-form">
 				<input type="hidden" name="revision" value={latest.id} />
 				<button class="button" disabled={busy || active || !data.kubernetesEnabled}>
@@ -259,7 +284,7 @@
 									.memoryLimit} MiB
 							</small>
 						</div>
-						{#if revision.status === 'succeeded' && !revision.image.endsWith(':latest')}<form
+						{#if revision.status === 'succeeded' && immutableImage(data.app.config.image, revision.image)}<form
 								method="POST"
 								action="?/rollback"
 								use:enhance={({ cancel }) => {
@@ -329,3 +354,17 @@
 			configuration; it does not reverse database migrations or application data.
 		</p>
 	</section>{/if}
+
+<style>
+	details {
+		margin-top: 18px;
+	}
+	summary {
+		cursor: pointer;
+		font-weight: 600;
+	}
+	details p {
+		margin-top: 8px;
+		font-size: 0.82rem;
+	}
+</style>

@@ -2,6 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { configSchema, deployableAppImage, immutableImage, validationMessage } from '#lib/model.js';
 import {
 	history,
+	changeRepository,
 	updateApp,
 	rotateToken,
 	enqueue,
@@ -45,6 +46,25 @@ export const actions: Actions = {
 			});
 		}
 		redirect(303, '/');
+	},
+	repository: async ({ params, request }) => {
+		const form = await request.formData();
+		const expected = form.get('currentRepository');
+		const parsed = configSchema.shape.image.safeParse(form.get('repository'));
+		if (!parsed.success || typeof expected !== 'string')
+			return fail(400, {
+				message: 'Enter a registry/repository path without a URL scheme, tag or digest.'
+			});
+		try {
+			const { clearedPullSecret } = changeRepository(params.id, expected, parsed.data);
+			return {
+				success: clearedPullSecret
+					? 'Repository saved. The previous registry secret was unlinked. Configure credentials if needed before deploying.'
+					: 'Repository saved. Deploy an image from this repository to update the running app.'
+			};
+		} catch (e) {
+			return fail(409, { message: mutationError(e) });
+		}
 	},
 	registry: async ({ params, request }) => {
 		const app = requireApp(params.id);
@@ -145,7 +165,9 @@ export const actions: Actions = {
 		if (!previous || previous.appId !== app.id || previous.status !== 'succeeded')
 			return fail(400, { message: 'Choose a successful revision of this app.' });
 		if (!immutableImage(app.config.image, previous.image))
-			return fail(400, { message: 'Rollback requires a revision pinned to a digest.' });
+			return fail(400, {
+				message: 'Rollback requires a digest from the current image repository.'
+			});
 		try {
 			enqueue(app, previous.image, previous.commitSha, previous);
 		} catch (e) {

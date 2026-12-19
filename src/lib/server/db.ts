@@ -175,7 +175,7 @@ function assertIdentity(id: string, config: AppConfig) {
 		(config.name !== current.config.name || config.image !== current.config.image)
 	)
 		throw new ImmutableAppError(
-			'App name and image repository are locked after the first deployment is queued. Create a new app to change them.'
+			'App name is locked after the first deployment. Change the image repository in Deployments.'
 		);
 }
 export function createApp(config: AppConfig) {
@@ -205,6 +205,32 @@ export function updateApp(id: string, config: AppConfig) {
 		.query('UPDATE apps SET name=?, domain=?, config=?, updated_at=? WHERE id=?')
 		.run(config.name, config.domain, JSON.stringify(config), new Date().toISOString(), id);
 }
+// Keep ordinary configuration saves and historical snapshots subject to assertIdentity.
+export function changeRepository(id: string, expected: string, repository: string) {
+	const image = configSchema.shape.image.parse(repository);
+	return db()
+		.transaction(() => {
+			const app = getApp(id);
+			if (!app) throw new ImmutableAppError('App not found.');
+			assertIdentity(id, app.config);
+			if (app.config.image !== expected)
+				throw new ImmutableAppError('The repository changed. Reload and try again.');
+			if (pending().some((job) => job.appId === id))
+				throw new ImmutableAppError('Wait for the current rollout before changing the repository.');
+			const registryChanged = image.split('/')[0] !== expected.split('/')[0];
+			const config = {
+				...app.config,
+				image,
+				pullSecret: registryChanged ? '' : app.config.pullSecret
+			};
+			db()
+				.query('UPDATE apps SET config=?, updated_at=? WHERE id=?')
+				.run(JSON.stringify(config), new Date().toISOString(), id);
+			return { clearedPullSecret: registryChanged && !!app.config.pullSecret };
+		})
+		.immediate();
+}
+
 export function rotateToken(id: string) {
 	if (getApp(id)?.deleting) throw new ImmutableAppError('App deletion is in progress.');
 	const secret = token();
@@ -281,11 +307,11 @@ export function saveEnvironmentAndRedeploy(app: AppRecord, envSecret: string) {
 			.get(app.id);
 		if (active) throw new ImmutableAppError('Wait for the current rollout before saving.');
 		const previous = db()
-			.query<DeployRow, [string]>(
-				`SELECT * FROM deployments WHERE app_id=?
+			.query<DeployRow, [string, string]>(
+				`SELECT * FROM deployments WHERE app_id=? AND json_extract(config, '$.image')=?
 				 ORDER BY (status='succeeded') DESC, created_at DESC, rowid DESC LIMIT 1`
 			)
-			.get(app.id);
+			.get(app.id, current.config.image);
 		const config = { ...current.config, envSecret };
 		updateApp(app.id, config);
 		if (!previous) return null;

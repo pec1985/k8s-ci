@@ -197,6 +197,18 @@ try {
 	assert.equal(edited.maxBodySizeMiB, undefined);
 	assert.equal(edited.responseBuffering, undefined);
 	assert.equal(edited.proxyReadTimeoutSeconds, 240);
+	const change = { currentRepository: fields.image, repository: 'ghcr.io/renamed/smoke' };
+	assert.equal(
+		(await post(path + '?/repository', { ...change, repository: 'https://invalid' })).status,
+		400
+	);
+	assert.equal(
+		(await post(path + '?/repository', change, { origin: 'https://untrusted.example' })).status,
+		403
+	);
+	assert.equal((await post(path + '?/repository', { ...change, name: 'ignored' })).status, 200);
+	assert.deepEqual(JSON.parse(readConfig()), { ...edited, image: change.repository });
+	assert.equal((await post(path + '?/repository', change)).status, 409);
 	testDatabase.close();
 	const tokenResponse = await post(
 		path + '?/token',

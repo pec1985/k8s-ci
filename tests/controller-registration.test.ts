@@ -7,6 +7,7 @@ import {
 	history,
 	registerController,
 	updateApp,
+	changeRepository,
 	enqueue,
 	rotateToken,
 	verifyToken
@@ -34,6 +35,7 @@ test('registered controller uses hashed token, blocks normal mutations, and rota
 		expect(verifySelfToken(secret)).toBe(true);
 		expect(verifySelfToken(process.env.SELF_DEPLOY_TOKEN)).toBe(false);
 		expect(() => updateApp(id, config)).toThrow('dedicated');
+		expect(() => changeRepository(id, config.image, 'ghcr.io/renamed/app')).toThrow('dedicated');
 		expect(() => enqueue(app, image)).toThrow('dedicated');
 		expect(() => registerController(config, image, 'abc1234', secret)).toThrow(
 			'already registered'

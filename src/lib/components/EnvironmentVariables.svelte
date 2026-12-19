@@ -169,7 +169,7 @@
 						? 'Apply your changes to the list, then review and save.'
 						: mode === 'copy'
 							? 'Keep copied values private.'
-							: 'After the first deployment, saving variables queues a redeployment.'}
+							: 'Saving redeploys an existing image from the current repository, if available.'}
 				</p>
 			</div>
 			<button
