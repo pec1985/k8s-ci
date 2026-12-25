@@ -37,6 +37,7 @@ or SQLite fields. Old environment Secrets are retained and need operator-managed
 retention. Grant the bundled Role only in namespaces trusted for app management;
 namespace selection does not automatically create namespaces or expand RBAC.
 
+Masking hides values on screen only. The browser still receives the full values.
 **Copy all** exposes the current environment values in plain text to the system
 clipboard, including any clipboard history or sync tools. Use a trusted device and
 clear sensitive entries after use. The dialog keeps pasted changes in memory until
