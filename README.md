@@ -356,8 +356,19 @@ Each deployment snapshots the image reference and full app configuration. A succ
 digest-pinned revision can be rolled back from **Deployments**. Rollback is a new, audited deployment
 using the old snapshot; on success, that snapshot becomes the app's saved configuration.
 The controller preserves pending work across restarts, retries API failures, and fails
-jobs that exceed ten minutes. Stateless rollouts use one surge replica and zero unavailable
-replicas; persistent apps use Recreate. Both use readiness checks on the configured HTTP path or container TCP port.
+jobs that exceed ten minutes.
+
+Stateless rollouts need capacity for one extra pod. Kubernetes keeps the existing
+replicas available until a replacement has stayed ready for 10 seconds. Each new
+stateless app container also waits 5 seconds before shutdown so ingress can stop
+routing to it. This delay applies when that container is retired on a later rollout.
+It requires the native preStop sleep action (enabled by default since Kubernetes 1.30).
+The Service resolves the named HTTP port per pod, even when revisions use different ports.
+
+Set an HTTP health path that returns success only when the app can serve requests.
+Without one, the TCP probe only checks that the port accepts connections. Traffic
+can reach a pod as soon as it passes readiness. Persistent apps still use Recreate
+and have downtime while the replacement starts.
 
 Retain old digests in the registry. Rollback does **not** undo database migrations,
 external state, or data changes. Registry credentials are referenced, not versioned. Environment-variable Secrets are versioned.

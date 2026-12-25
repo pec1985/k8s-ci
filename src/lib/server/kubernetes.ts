@@ -75,6 +75,8 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 			replicas: c.replicas,
 			revisionHistoryLimit: 10,
 			progressDeadlineSeconds: 300,
+			// Give ingress time to route to a stable replacement before retiring the old pod.
+			minReadySeconds: c.storageGi > 0 ? 0 : 10,
 			strategy:
 				c.storageGi > 0
 					? { type: 'Recreate' }
@@ -99,6 +101,8 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 								: {}),
 							...containerDefaults,
 							ports: [{ name: 'http', containerPort: c.port }],
+							// Keep serving while ingress removes the terminating endpoint.
+							...(c.storageGi === 0 ? { lifecycle: { preStop: { sleep: { seconds: 5 } } } } : {}),
 							readinessProbe: { ...probe, periodSeconds: 5, failureThreshold: 3 },
 							startupProbe: { ...probe, periodSeconds: 5, failureThreshold: 60 }
 						},
@@ -116,7 +120,7 @@ export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 		metadata,
 		spec: {
 			selector: { 'launchpad/app-id': revision.appId },
-			ports: [{ name: 'http', port: 80, targetPort: c.port }],
+			ports: [{ name: 'http', port: 80, targetPort: 'http' }],
 			type: 'ClusterIP'
 		}
 	};
