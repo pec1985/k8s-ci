@@ -183,7 +183,8 @@ and actual capacity enforcement depend on the cluster's storage provisioner.
 ## Environment variables
 
 On the app page, select **Environment variables** to add, edit, or remove variables.
-Use **Paste variables** or paste directly into the open dialog. Paste into a **Value**
+Values are masked each time the dialog opens. Check **Show values** to reveal them
+or edit multiple lines. Use **Paste variables** or paste directly into the open dialog. Paste into a **Value**
 field to edit just that value. A list has one assignment per line.
 
 ```text

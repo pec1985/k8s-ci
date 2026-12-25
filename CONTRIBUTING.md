@@ -20,6 +20,7 @@ when an image is available, retaining version checks and active-rollout protecti
 Compare stored configuration by value because migrations can change JSON field order.
 
 Keep the environment editor and the save endpoint on the same validation schema.
+Check that reopening the dialog masks all values and toggling **Show values** preserves edits.
 Test bulk changes with dummy values, including multiline round trips and merges that
 exceed the combined limits. Keep clipboard operations in the browser.
 

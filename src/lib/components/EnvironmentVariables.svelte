@@ -13,6 +13,7 @@
 		return { name, value, id: crypto.randomUUID() };
 	}
 	let dialog: HTMLDialogElement;
+	let showValues = $state(false);
 	let rows = $state<Row[]>([]);
 	let mode = $state<'list' | 'paste' | 'copy'>('list');
 	let pasted = $state('');
@@ -40,6 +41,24 @@
 		message = feedback = '';
 		mode = 'paste';
 		pasted = text;
+	}
+	function pasteValue(event: ClipboardEvent & { currentTarget: HTMLInputElement }, row: Row) {
+		event.stopPropagation();
+		const text = event.clipboardData?.getData('text/plain');
+		if (!text || !/[\r\n]/.test(text)) return;
+		// Password inputs strip line breaks, so insert multiline pastes into the draft directly.
+		event.preventDefault();
+		const input = event.currentTarget;
+		if (input.readOnly) return;
+		const start = input.selectionStart ?? 0;
+		const end = input.selectionEnd ?? start;
+		const value = row.value.slice(0, start) + text + row.value.slice(end);
+		if (value.length > input.maxLength) {
+			message = 'Values cannot exceed 8,192 characters.';
+			return;
+		}
+		message = feedback = '';
+		row.value = value;
 	}
 	function pasteIntoList(event: ClipboardEvent) {
 		if (
@@ -87,6 +106,7 @@
 		request?.abort();
 		request = new AbortController();
 		const signal = request.signal;
+		showValues = false;
 		loading = true;
 		failed = false;
 		message = '';
@@ -256,6 +276,10 @@
 					Copy all
 				</button>
 			</div>
+			<label class="checkbox">
+				<input type="checkbox" bind:checked={showValues} />
+				Show values
+			</label>
 			{#if feedback}<p class="feedback" role="status">{feedback}</p>{/if}
 			<div class="variable-list" oninput={() => (feedback = '')}>
 				{#each rows as row (row.id)}<div class="variable-row">
@@ -271,13 +295,28 @@
 								disabled={saving}
 							/>
 						</label><label>
-							Value<textarea
-								bind:value={row.value}
-								maxlength="8192"
-								rows="2"
-								spellcheck="false"
-								autocomplete="off"
-								disabled={saving}></textarea>
+							Value
+							{#if showValues}
+								<textarea
+									bind:value={row.value}
+									maxlength="8192"
+									rows="2"
+									spellcheck="false"
+									autocomplete="off"
+									disabled={saving}></textarea>
+							{:else}
+								{@const multiline = /[\r\n]/.test(row.value)}
+								<input
+									type="password"
+									bind:value={row.value}
+									onpaste={(event) => pasteValue(event, row)}
+									readonly={multiline}
+									maxlength="8192"
+									autocomplete="off"
+									disabled={saving}
+								/>
+								{#if multiline}<small>Check “Show values” to edit multiple lines.</small>{/if}
+							{/if}
 						</label><button
 							type="button"
 							class="text-button remove"
