@@ -15,6 +15,8 @@ bun run test:smoke
 Format changes with `bun run format`. Include tests for deployment state transitions,
 authentication changes, and resource ownership. Tests must use isolated storage and
 fake Kubernetes drivers; never run mutation tests against a contributor's default cluster.
+When changing rollouts, test single-replica availability, readiness timing, the
+preStop hook and named Service ports. Keep persistent apps on Recreate.
 Environment saves must atomically link the Secret reference and queue a redeployment
 when an image is available, retaining version checks and active-rollout protection.
 Compare stored configuration by value because migrations can change JSON field order.

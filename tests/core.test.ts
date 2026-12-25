@@ -239,6 +239,34 @@ describe('durable rollout and rollback', () => {
 		expect(ingress.metadata.annotations['cert-manager.io/cluster-issuer']).toBe('letsencrypt-prod');
 		expect(manifests({ ...job, config }).map((r) => r.kind)).toEqual(['Deployment', 'Service']);
 	});
+	test('keeps the previous stateless pod serving through readiness and ingress handoff', () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		const [deployment, service] = manifests({
+			...job,
+			config: { ...job.config, replicas: 1, healthPath: '/ready', port: 8081 }
+		});
+		expect(deployment).toMatchObject({
+			spec: {
+				replicas: 1,
+				strategy: { type: 'RollingUpdate', rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } },
+				minReadySeconds: 10,
+				template: {
+					spec: {
+						containers: [
+							{
+								name: 'app',
+								ports: [{ name: 'http', containerPort: 8081 }],
+								readinessProbe: { httpGet: { path: '/ready', port: 8081 } },
+								lifecycle: { preStop: { sleep: { seconds: 5 } } }
+							}
+						]
+					}
+				}
+			}
+		});
+		expect(service).toMatchObject({ spec: { ports: [{ port: 80, targetPort: 'http' }] } });
+	});
 	test('does not call a rollout successful before its generation is observed', () => {
 		const { app } = fixture();
 		const job = enqueue(app, digest);
@@ -447,6 +475,8 @@ test('persistent disk creates a retained PVC and uses a single-writer rollout', 
 	expect(pvc.spec.resources.requests.storage).toBe('5Gi');
 	expect(pvc.metadata.ownerReferences).toBeUndefined();
 	expect(deployment.spec.strategy).toEqual({ type: 'Recreate' });
+	expect(deployment.spec.minReadySeconds).toBe(0);
+	expect(deployment.spec.template.spec.containers[0].lifecycle).toBeUndefined();
 	expect(deployment.spec.template.spec.containers[0].volumeMounts[0].mountPath).toBe('/data');
 	expect(() => updateApp(app.id, { ...persistent, storageGi: 10 })).toThrow(
 		'Persistent storage settings are locked'

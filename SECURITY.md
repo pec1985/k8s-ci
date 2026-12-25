@@ -48,7 +48,8 @@ The community [Ingress NGINX project retired in March 2026](https://kubernetes.i
 Use a maintained controller and verify support for each configured annotation.
 Launchpad accepts bounded settings and explicit buffering choices. It does not expose
 arbitrary annotations or NGINX snippets. A successful rollout confirms pod availability
-and cannot verify ingress policy enforcement.
+and cannot verify ingress policy enforcement. During stateless rollouts, old and
+new pods can serve concurrently. Allow for this overlap when revoking credentials.
 
 Large requests and long timeouts can consume connections, memory and temporary disk.
 Set application limits too. IP limits depend on trusted client IP forwarding, can
