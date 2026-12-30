@@ -112,6 +112,10 @@
 				max="50"
 				required
 			/>
+			{#if identityLocked}
+				<input type="hidden" name="savedReplicas" value={config.replicas} />
+				<small>Applies on the next deployment. Use Scale replicas for an immediate change.</small>
+			{/if}
 		</label>
 		<div class="resource-grid">
 			<div>

@@ -17,6 +17,11 @@ authentication changes, and resource ownership. Tests must use isolated storage 
 fake Kubernetes drivers; never run mutation tests against a contributor's default cluster.
 When changing rollouts, test single-replica availability, readiness timing, the
 preStop hook and named Service ports. Keep persistent apps on Recreate.
+For **Detach disk** and **Scale replicas**, test live digest verification with stale
+tag history, ownership, resource-version conflicts, lost responses, restart recovery
+and overlapping CI requests. Check that detach removes the mount and volume while
+retaining the PVC, and that scaling patches only replicas. Verify old disk snapshots
+cannot reattach storage or restore multiple writers. Use fake clients and temporary SQLite.
 Environment saves must atomically link the Secret reference and queue a redeployment
 when an image is available, retaining version checks and active-rollout protection.
 Compare stored configuration by value because migrations can change JSON field order.

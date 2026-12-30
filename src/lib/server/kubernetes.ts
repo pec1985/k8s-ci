@@ -49,6 +49,10 @@ function ingressAnnotations(config: AppConfig) {
 export function manifests(revision: Deployment): k8s.KubernetesObject[] {
 	const c = revision.config,
 		name = resourceName(revision.appId, revision.config);
+	if (c.controller || (c.storageGi > 0 && c.replicas !== 1))
+		throw new Error(
+			'Ordinary persistent workloads require one replica. Use self-update for the controller.'
+		);
 	const labels = {
 		'app.kubernetes.io/managed-by': 'launchpad',
 		'launchpad/app-id': revision.appId

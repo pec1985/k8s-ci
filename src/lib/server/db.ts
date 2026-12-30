@@ -32,6 +32,11 @@ export function db() {
  CREATE TABLE IF NOT EXISTS deployments (id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES apps(id), image TEXT NOT NULL, config TEXT NOT NULL, commit_sha TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, rollback_of TEXT);
  CREATE UNIQUE INDEX IF NOT EXISTS one_active_deployment ON deployments(app_id) WHERE status IN ('queued','deploying');
  CREATE TABLE IF NOT EXISTS app_deletions (app_id TEXT PRIMARY KEY REFERENCES apps(id));
+ CREATE TABLE IF NOT EXISTS workload_changes (
+   app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+   id TEXT NOT NULL, kind TEXT NOT NULL, replicas INTEGER NOT NULL,
+   status TEXT NOT NULL, message TEXT NOT NULL, started INTEGER NOT NULL, baseline TEXT
+ );
  CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, password_hash TEXT NOT NULL);`);
 	// One-time migration: existing apps and snapshots must keep their Kubernetes
 	// identity, including PVC references. New records use the UI name by default.
@@ -142,6 +147,134 @@ function assertAvailable(config: AppConfig, id = '') {
 	}
 }
 export class ImmutableAppError extends Error {}
+export type WorkloadChange = {
+	app_id: string;
+	id: string;
+	kind: 'detach' | 'scale';
+	replicas: number;
+	status: Deployment['status'];
+	message: string;
+	started: number;
+	baseline: string | null;
+};
+export function workloadChange(id: string) {
+	return db()
+		.query<WorkloadChange, [string]>('SELECT * FROM workload_changes WHERE app_id=?')
+		.get(id);
+}
+export function workloadBusy(id: string) {
+	const change = workloadChange(id);
+	return (
+		!!change &&
+		(change.status === 'queued' ||
+			change.status === 'deploying' ||
+			(change.status === 'failed' && !!change.baseline))
+	);
+}
+export function appBusy(id: string) {
+	return (
+		workloadBusy(id) ||
+		!!db()
+			.query("SELECT id FROM deployments WHERE app_id=? AND status IN ('queued','deploying')")
+			.get(id)
+	);
+}
+export function queueChange(
+	appId: string,
+	kind: 'detach' | 'scale',
+	replicas: number,
+	confirmed = false
+) {
+	return db()
+		.transaction(() => {
+			const app = getApp(appId);
+			if (!app || app.deleting || app.config.controller || !hasDeployments(appId))
+				throw new ImmutableAppError('Choose an existing ordinary app with a deployment.');
+			if (kind === 'detach') {
+				if (!confirmed)
+					throw new ImmutableAppError(
+						'Confirm that the app will lose access to its mounted files.'
+					);
+				if (!app.config.storageGi || app.config.replicas !== 1)
+					throw new ImmutableAppError('Detaching requires an attached disk and one replica.');
+				replicas = 1;
+			} else {
+				if (!Number.isInteger(replicas) || replicas < 1 || replicas > 50)
+					throw new ImmutableAppError('Enter a whole number from 1 to 50.');
+				if (app.config.storageGi) throw new ImmutableAppError('Detach the disk before scaling.');
+			}
+			const previous = workloadChange(appId);
+			if (
+				previous &&
+				workloadBusy(appId) &&
+				previous.kind === kind &&
+				previous.replicas === replicas
+			) {
+				if (previous.status === 'failed')
+					db()
+						.query(
+							"UPDATE workload_changes SET status='queued', message='Checking live Deployment', started=? WHERE id=?"
+						)
+						.run(Date.now(), previous.id);
+				return previous.id;
+			}
+			if (appBusy(appId))
+				throw new ImmutableAppError('Finish the current rollout or workload change first.');
+			const id = randomBytes(12).toString('hex');
+			db()
+				.query(
+					"INSERT OR REPLACE INTO workload_changes VALUES (?,?,?,?, 'queued', 'Checking live Deployment', ?, NULL)"
+				)
+				.run(appId, id, kind, replicas, Date.now());
+			return id;
+		})
+		.immediate();
+}
+
+// Commit the verified result and release the rollout lock together. Keep the
+// current saved settings separate from the configuration of the live revision.
+export function finishChange(change: WorkloadChange, live: { image: string; revision: string }) {
+	db()
+		.transaction(() => {
+			const current = workloadChange(change.app_id);
+			if (
+				current?.id !== change.id ||
+				current.started !== change.started ||
+				current.status !== 'deploying'
+			)
+				return;
+			const app = getApp(change.app_id)!;
+			const config = { ...app.config, replicas: change.replicas };
+			const now = new Date().toISOString();
+			let message = `All ${change.replicas} replicas are available.`;
+			if (change.kind === 'detach') {
+				const source = getDeployment(live.revision)!;
+				config.storageGi = 0;
+				message = 'Disk detached. The PVC and its data are retained.';
+				db()
+					.query("INSERT INTO deployments VALUES (?,?,?,?,?,'succeeded',?,?,?,NULL)")
+					.run(
+						change.id,
+						app.id,
+						live.image,
+						JSON.stringify({ ...source.config, storageGi: 0 }),
+						'',
+						message,
+						now,
+						now
+					);
+			}
+			db()
+				.query('UPDATE apps SET config=?, updated_at=? WHERE id=?')
+				.run(JSON.stringify(config), now, app.id);
+			db()
+				.query(
+					"UPDATE workload_changes SET status='succeeded', message=?, baseline=NULL WHERE id=?"
+				)
+				.run(message, change.id);
+		})
+		.immediate();
+}
 export function hasDeployments(id: string) {
 	return !!db()
 		.query<{ id: string }, [string]>('SELECT id FROM deployments WHERE app_id=? LIMIT 1')
@@ -157,6 +290,9 @@ function assertIdentity(id: string, config: AppConfig) {
 		throw new ImmutableAppError('App deletion is in progress. Retry deletion to finish.');
 	if (current.config.controller)
 		throw new ImmutableAppError('Use the dedicated controller self-update endpoint.');
+	if (workloadBusy(id)) throw new ImmutableAppError('Finish the disk or replica change first.');
+	if (config.storageGi > 0 && config.replicas !== 1)
+		throw new ImmutableAppError('Apps with persistent storage require one replica.');
 	if (
 		hasDeployments(id) &&
 		(config.storageGi !== current.config.storageGi ||
@@ -215,7 +351,7 @@ export function changeRepository(id: string, expected: string, repository: strin
 			assertIdentity(id, app.config);
 			if (app.config.image !== expected)
 				throw new ImmutableAppError('The repository changed. Reload and try again.');
-			if (pending().some((job) => job.appId === id))
+			if (appBusy(id))
 				throw new ImmutableAppError('Wait for the current rollout before changing the repository.');
 			const registryChanged = image.split('/')[0] !== expected.split('/')[0];
 			const config = {
@@ -246,7 +382,7 @@ export function verifyToken(id: string, secret: string) {
 export function history(id: string) {
 	return db()
 		.query<DeployRow, [string]>(
-			'SELECT * FROM deployments WHERE app_id=? ORDER BY created_at DESC LIMIT 100'
+			'SELECT * FROM deployments WHERE app_id=? ORDER BY created_at DESC, rowid DESC LIMIT 100'
 		)
 		.all(id)
 		.map(deploymentRow);
@@ -264,27 +400,44 @@ export function pending() {
 		.map(deploymentRow);
 }
 export function enqueue(app: AppRecord, image: string, commitSha = '', rollback?: Deployment) {
-	const current = getApp(app.id);
-	if (!current || (!rollback && !isDeepStrictEqual(current.config, app.config)))
-		throw new ImmutableAppError('App configuration changed. Reload and try again.');
-	assertIdentity(app.id, rollback?.config || app.config);
-	assertAvailable(rollback?.config || app.config, app.id);
-	const id = randomBytes(12).toString('hex');
-	db()
-		.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)')
-		.run(
-			id,
-			app.id,
-			image,
-			JSON.stringify(rollback?.config || app.config),
-			commitSha,
-			'queued',
-			'Waiting for controller',
-			new Date().toISOString(),
-			null,
-			rollback?.id || null
-		);
-	return getDeployment(id)!;
+	return db()
+		.transaction(() => {
+			const current = getApp(app.id);
+			if (!current || !isDeepStrictEqual(current.config, app.config))
+				throw new ImmutableAppError('App configuration changed. Reload and try again.');
+			if (rollback) {
+				const stored = getDeployment(rollback.id);
+				if (
+					!stored ||
+					stored.appId !== app.id ||
+					stored.status !== 'succeeded' ||
+					image !== stored.image
+				)
+					throw new ImmutableAppError('Choose a successful digest revision of this app.');
+				rollback = stored;
+			}
+			assertIdentity(app.id, rollback?.config || app.config);
+			if (rollback && !immutableImage(current.config.image, image))
+				throw new ImmutableAppError('Rollback requires a digest from the current repository.');
+			assertAvailable(rollback?.config || app.config, app.id);
+			const id = randomBytes(12).toString('hex');
+			db()
+				.query('INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)')
+				.run(
+					id,
+					app.id,
+					image,
+					JSON.stringify(rollback?.config || app.config),
+					commitSha,
+					'queued',
+					'Waiting for controller',
+					new Date().toISOString(),
+					null,
+					rollback?.id || null
+				);
+			return getDeployment(id)!;
+		})
+		.immediate();
 }
 export function markDeployment(id: string, status: Deployment['status'], message: string) {
 	db()
@@ -302,10 +455,7 @@ export function saveEnvironmentAndRedeploy(app: AppRecord, envSecret: string) {
 		const current = getApp(app.id);
 		if (!current || !isDeepStrictEqual(current.config, app.config))
 			throw new ImmutableAppError('App configuration changed. Reload and try again.');
-		const active = db()
-			.query("SELECT id FROM deployments WHERE app_id=? AND status IN ('queued','deploying')")
-			.get(app.id);
-		if (active) throw new ImmutableAppError('Wait for the current rollout before saving.');
+		if (appBusy(app.id)) throw new ImmutableAppError('Wait for the current rollout before saving.');
 		const previous = db()
 			.query<DeployRow, [string, string]>(
 				`SELECT * FROM deployments WHERE app_id=? AND json_extract(config, '$.image')=?
@@ -368,18 +518,20 @@ export function registerController(
 
 // Reserve identity durably before any Kubernetes I/O; failed cleanups can be retried.
 export function beginAppDeletion(id: string, name: string, confirmed: boolean) {
-	return db().transaction(() => {
-		const app = getApp(id);
-		if (!app) throw new ImmutableAppError('App not found.');
-		if (app.config.controller)
-			throw new ImmutableAppError('The controller cannot be deleted here.');
-		if (name !== app.config.name || !confirmed)
-			throw new ImmutableAppError('Type the exact app name and confirm deletion.');
-		if (pending().some((d) => d.appId === id))
-			throw new ImmutableAppError('Wait for the current rollout before deleting this app.');
-		db().query('INSERT OR IGNORE INTO app_deletions VALUES (?)').run(id);
-		return getApp(id)!;
-	})();
+	return db()
+		.transaction(() => {
+			const app = getApp(id);
+			if (!app) throw new ImmutableAppError('App not found.');
+			if (app.config.controller)
+				throw new ImmutableAppError('The controller cannot be deleted here.');
+			if (name !== app.config.name || !confirmed)
+				throw new ImmutableAppError('Type the exact app name and confirm deletion.');
+			if (appBusy(id))
+				throw new ImmutableAppError('Wait for the current rollout before deleting this app.');
+			db().query('INSERT OR IGNORE INTO app_deletions VALUES (?)').run(id);
+			return getApp(id)!;
+		})
+		.immediate();
 }
 export function finishAppDeletion(id: string) {
 	db().transaction(() => {
