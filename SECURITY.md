@@ -23,6 +23,11 @@ patching and keeps uncertain changes locked until verification. It stores operat
 state and a hash of the live specification in SQLite. Kubernetes credentials and
 Secret values stay outside the operation record.
 
+An administrator can resolve a failed operation after Deployment replacement.
+Launchpad requires a different UID, verifies the app-owned workload and ready pods,
+then checks the UID and resource version again before releasing the lock. Recovery
+performs no Kubernetes writes.
+
 Detaching a disk removes the app’s access to its mounted files. The PVC retains the
 data and requires separate operator cleanup. Rollback cannot reattach it. Attached
 disks and the controller require a single replica and Recreate.

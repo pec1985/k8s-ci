@@ -223,6 +223,22 @@
 					</div>
 				{/if}
 				{#if !data.kubernetesEnabled}<p>Connect Kubernetes to change the workload.</p>{/if}
+				{#if retry && change}
+					<form class="workload" method="POST" action="?/recover" use:enhance={enhancing}>
+						<input type="hidden" name="changeId" value={change.id} />
+						<p>
+							If the Deployment was replaced, verify its live state to unlock the app. Launchpad
+							will accept the saved settings or the requested result without patching Kubernetes.
+						</p>
+						<label>
+							<input type="checkbox" name="confirmed" value="yes" required disabled={busy} />
+							I inspected the replacement Deployment.
+						</label>
+						<button class="button" disabled={busy || !data.kubernetesEnabled}>
+							Verify replacement
+						</button>
+					</form>
+				{/if}
 				{#key data.app.id + data.app.updatedAt}
 					{#if data.app.config.storageGi}
 						<form class="workload" method="POST" action="?/detach" use:enhance={enhancing}>

@@ -13,25 +13,28 @@ import {
 	hasDeployments
 } from '#lib/server/db.js';
 import { tick } from '#lib/server/controller.js';
+import { recoverReplacement } from '#lib/server/workload.js';
 import { appPods, enabled } from '#lib/server/kubernetes.js';
 import { requireApp, activeDeployment, mutationError } from '#lib/server/actions.js';
 import type { Actions, PageServerLoad } from './$types';
 import { deleteApp } from '#lib/server/delete-app.js';
 import { saveRegistryCredentials, RegistryError } from '#lib/server/registry.js';
 export const load: PageServerLoad = async ({ params, url }) => {
-	const app = requireApp(params.id);
-	if (app.config.controller) redirect(303, '/controller');
+	const initial = requireApp(params.id);
+	if (initial.config.controller) redirect(303, '/controller');
 	let pods: Awaited<ReturnType<typeof appPods>> = [],
 		clusterError = '';
 	try {
-		pods = await appPods(app);
+		pods = await appPods(initial);
 	} catch {
 		clusterError = 'Unable to read pods. Check Kubernetes connectivity and permissions.';
 	}
+	const app = requireApp(params.id);
 	const change = workloadChange(app.id);
 	return {
 		app,
 		change: change && {
+			id: change.id,
 			kind: change.kind,
 			replicas: change.replicas,
 			status: change.status,
@@ -63,6 +66,22 @@ function changeWorkload(id: string, kind: 'scale' | 'detach', form: FormData) {
 	}
 }
 export const actions: Actions = {
+	recover: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		if (app.config.controller) redirect(303, '/controller');
+		if (!enabled()) return fail(503, { message: 'Connect Kubernetes to verify the replacement.' });
+		const form = await request.formData();
+		if (form.get('confirmed') !== 'yes')
+			return fail(400, { message: 'Confirm that you inspected the replacement Deployment.' });
+		try {
+			await recoverReplacement(app.id, String(form.get('changeId') || ''));
+			return { success: 'Replacement verified. Workload changes are unlocked.' };
+		} catch (error) {
+			return fail(409, {
+				message: error instanceof Error ? error.message : 'Verification failed.'
+			});
+		}
+	},
 	detach: async ({ params, request }) =>
 		changeWorkload(params.id, 'detach', await request.formData()),
 	scale: async ({ params, request }) =>

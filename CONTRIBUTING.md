@@ -22,6 +22,9 @@ tag history, ownership, resource-version conflicts, lost responses, restart reco
 and overlapping CI requests. Check that detach removes the mount and volume while
 retaining the PVC, and that scaling patches only replicas. Verify old disk snapshots
 cannot reattach storage or restore multiple writers. Use fake clients and temporary SQLite.
+Test mismatched bare runtime digests across replicas and administrator recovery after
+Deployment replacement. Verify that retries never replay the patch on a new UID and
+that recovery unlocks only a verified saved or requested state.
 Environment saves must atomically link the Secret reference and queue a redeployment
 when an image is available, retaining version checks and active-rollout protection.
 Compare stored configuration by value because migrations can change JSON field order.

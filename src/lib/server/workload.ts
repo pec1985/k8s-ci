@@ -106,6 +106,7 @@ function available(deployment: V1Deployment, replicas: number) {
 
 function verifyPods(pods: V1Pod[], deployment: V1Deployment, image: string, mountPath?: string) {
 	const spec = deployment.spec!;
+	const digest = image.slice(image.lastIndexOf('@') + 1);
 	const live = pods.filter((p) => p.status?.phase !== 'Succeeded' && p.status?.phase !== 'Failed');
 	if (live.length !== spec.replicas || live.some((p) => p.metadata?.deletionTimestamp))
 		return false;
@@ -141,7 +142,7 @@ function verifyPods(pods: V1Pod[], deployment: V1Deployment, image: string, moun
 				actual?.image !== image ||
 				!status?.ready ||
 				!status.state?.running ||
-				(runtimeId !== image && !/^sha256:[a-f0-9]{64}$/.test(runtimeId || ''))
+				(runtimeId !== image && runtimeId !== digest)
 			)
 				throw new UnsafeChange(unverified);
 		}
@@ -183,11 +184,29 @@ function progress(change: WorkloadChange, status: WorkloadChange['status'], mess
 		.run(status, message, change.id, change.started);
 }
 
+export async function recoverReplacement(appId: string, changeId: string, api?: Client) {
+	const change = workloadChange(appId);
+	if (change?.id !== changeId || change.status !== 'failed' || !change.baseline)
+		throw new UnsafeChange('Reload the page and check the current workload change.');
+	try {
+		await reconcileChange(change, api || clients());
+	} catch (error) {
+		if (error instanceof UnsafeChange) throw error;
+		throw new UnsafeChange('Could not verify the replacement. Check Kubernetes access and retry.');
+	}
+}
+
 async function reconcileChange(change: WorkloadChange, api: Client) {
 	const app = getApp(change.app_id)!;
 	const target = { name: resourceName(app.id, app.config), namespace: app.config.namespace };
 	const deployment = await api.apps.readNamespacedDeployment(target);
 	const { meta, spec, pod } = owned(app, deployment);
+	const baseline: Baseline | null = change.baseline ? JSON.parse(change.baseline) : null;
+	const recovering = change.status === 'failed';
+	if (recovering && (!baseline || meta.uid === baseline.uid))
+		throw new UnsafeChange('The original Deployment is still present. Retry the original change.');
+	if (!recovering && baseline && meta.uid !== baseline.uid)
+		throw new UnsafeChange('The Deployment was replaced. Inspect it and use Verify replacement.');
 	const detach = change.kind === 'detach';
 	const revision = spec.template.metadata?.annotations?.['launchpad/revision'];
 	const image = pod.containers.find((c) => c.name === 'app')?.image;
@@ -198,7 +217,6 @@ async function reconcileChange(change: WorkloadChange, api: Client) {
 	)
 		throw new UnsafeChange(unverified);
 	const source = revision && getDeployment(revision);
-	const baseline: Baseline | null = change.baseline ? JSON.parse(change.baseline) : null;
 	const applied = !!baseline && detach && revision === change.id;
 	if (
 		!applied &&
@@ -219,12 +237,9 @@ async function reconcileChange(change: WorkloadChange, api: Client) {
 	if (baseline) {
 		const generation = baseline.generation + (complete ? 1 : 0);
 		const replicas = complete ? change.replicas : baseline.replicas;
-		// Only an administrator retry can adopt a newer, verified rollout.
-		// Never replay a detach against a replacement Deployment or accept
-		// a different image for an already applied detach.
-		const retry = change.status === 'queued';
+		// Only an administrator can adopt a newer, verified rollout.
+		const retry = change.status === 'queued' || recovering;
 		if (
-			meta.uid !== baseline.uid ||
 			(applied && image !== baseline.image) ||
 			(complete && spec.replicas !== change.replicas) ||
 			(!retry &&
@@ -235,7 +250,9 @@ async function reconcileChange(change: WorkloadChange, api: Client) {
 		)
 			throw new UnsafeChange(changed);
 	}
-	const waiting = !!baseline && complete;
+	if (recovering && !complete && spec.replicas !== app.config.replicas)
+		throw new UnsafeChange('Set the replacement to the saved or requested replica count first.');
+	const waiting = !recovering && !!baseline && complete;
 	if (!available(deployment, spec.replicas!)) {
 		if (!waiting)
 			throw new UnsafeChange('Wait for the live rollout to finish before changing the workload.');
@@ -267,19 +284,27 @@ async function reconcileChange(change: WorkloadChange, api: Client) {
 			);
 		return progress(change, change.status, 'Waiting for ready pods and old pods to terminate.');
 	}
-	if (complete) {
+	if (complete || recovering) {
 		// Pod listing and Deployment reads are separate requests. Recheck the
 		// verified version before committing, including for a no-op scale.
 		const latest = await api.apps.readNamespacedDeployment(target);
-		if (latest.metadata?.resourceVersion !== meta.resourceVersion)
+		if (
+			latest.metadata?.uid !== meta.uid ||
+			latest.metadata?.resourceVersion !== meta.resourceVersion
+		) {
+			if (recovering) throw new UnsafeChange(changed);
 			return progress(
 				change,
 				change.status,
 				'Rechecking the live Deployment after a concurrent change.'
 			);
+		}
 		if (change.status === 'queued')
 			progress(change, 'deploying', 'Saving verified workload settings.');
-		return finishChange(change, applied ? baseline! : { image, revision: revision! });
+		const live = applied ? baseline! : { image, revision: revision! };
+		const saved = finishChange(change, complete ? live : null);
+		if (recovering && !saved) throw new UnsafeChange(changed);
+		return;
 	}
 	// Persist the precondition before sending the patch. A lost response or a
 	// restart can then be reconciled from the live generation without replaying it.

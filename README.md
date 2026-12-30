@@ -185,7 +185,9 @@ and actual capacity enforcement depend on the cluster's storage provisioner.
 Open an ordinary app’s **Configuration** and use the controls in **Deployment overview**.
 Both actions require an administrator, Kubernetes access and a settled, app-owned
 Deployment. Launchpad checks the live container images and ready pods against the
-configured repository and SHA-256 digest. A successful history entry can be stale.
+configured repository and SHA-256 digest. Every container must report the full image
+reference or the exact digest, including when the runtime reports a bare SHA-256 ID.
+A successful history entry can be stale.
 If the running image is mutable, missing or inconsistent, the action stops. Check
 the live workload and resolve the discrepancy before retrying.
 
@@ -207,6 +209,13 @@ deployments, including CI requests, and records an intent before patching Kubern
 It checks the live generation after a restart or lost response. A failed preflight
 leaves the app editable. If a patch may have taken effect, inspect the live workload
 and retry the same action to finish verification before making other changes.
+
+If Kubernetes replaced the Deployment, inspect it and select **Verify replacement**
+in **Deployment overview**. Launchpad checks ownership, revision, disk state, image
+digests and readiness without patching the replacement. If it matches the requested
+result, Launchpad saves that result. If it matches the saved settings, Launchpad
+releases the lock and keeps those settings. For other states, restore the saved or
+requested workload settings before verifying again.
 
 ## Environment variables
 

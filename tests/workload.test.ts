@@ -19,7 +19,7 @@ import {
 	workloadChange
 } from '../src/lib/server/db';
 import { manifests } from '../src/lib/server/kubernetes';
-import { reconcileChanges } from '../src/lib/server/workload';
+import { reconcileChanges, recoverReplacement } from '../src/lib/server/workload';
 
 process.env.DATABASE_PATH = ':memory:';
 afterEach(() => {
@@ -132,7 +132,8 @@ function fixture(storageGi = 1) {
 		compete: () => {
 			conflict = true;
 		},
-		run: () => reconcileChanges(client)
+		run: () => reconcileChanges(client),
+		recover: (changeId: string) => recoverReplacement(id, changeId, client)
 	};
 }
 
@@ -245,6 +246,75 @@ test('unsafe live state stops before a write for both actions', async () => {
 		f.pod.volumes = [{ name: 'other', persistentVolumeClaim: { claimName: 'other' } }];
 		await run();
 	}
+});
+
+test('bare runtime digests must match the requested image on every replica', async () => {
+	const f = fixture(0);
+	f.spec.replicas = 2;
+	f.ready();
+	for (const pod of f.pods)
+		for (const status of pod.status!.containerStatuses!) status.imageID = digest.split('@')[1];
+	const worker = f.pods[1].status!.containerStatuses![1];
+	worker.imageID = 'sha256:' + 'b'.repeat(64);
+	queueChange(f.id, 'scale', 3);
+	await f.run();
+	expect(workloadChange(f.id)?.message).toContain('Cannot verify');
+	expect(f.patches).toHaveLength(0);
+	worker.imageID = 'containerd://' + digest.split('@')[1];
+	queueChange(f.id, 'scale', 3);
+	await f.run();
+	expect(f.patches).toHaveLength(1);
+});
+
+test('a replacement with saved settings requires explicit verification before unlocking', async () => {
+	const f = fixture(0);
+	const id = queueChange(f.id, 'scale', 2);
+	await f.run();
+	f.spec.replicas = 1;
+	Object.assign(f.deployment.metadata!, { uid: 'replacement', resourceVersion: '20' });
+	f.ready();
+	await f.run();
+	expect(workloadChange(f.id)?.message).toContain('replaced');
+	queueChange(f.id, 'scale', 2);
+	await f.run();
+	expect(f.patches).toHaveLength(1);
+	await expect(f.recover('stale')).rejects.toThrow('Reload');
+	f.deployment.metadata!.labels!['launchpad/app-id'] = 'other';
+	await expect(f.recover(id)).rejects.toThrow('app-owned');
+	f.deployment.metadata!.labels!['launchpad/app-id'] = f.id;
+	f.spec.replicas = 3;
+	f.ready();
+	await expect(f.recover(id)).rejects.toThrow('replica count');
+	f.spec.replicas = 1;
+	f.ready();
+	f.pods[0].status!.containerStatuses![0].imageID = 'sha256:' + 'b'.repeat(64);
+	await expect(f.recover(id)).rejects.toThrow('Cannot verify');
+	expect(appBusy(f.id)).toBe(true);
+	f.ready();
+	await f.recover(id);
+	expect(appBusy(f.id)).toBe(false);
+	expect(getApp(f.id)?.config).toEqual(f.app.config);
+	expect(f.patches).toHaveLength(1);
+	expect(queueChange(f.id, 'scale', 2)).not.toBe(id);
+});
+
+test('recovery commits a verified detached replacement without replaying the patch', async () => {
+	const f = fixture();
+	const id = queueChange(f.id, 'detach', 1, true);
+	await f.run();
+	f.ready();
+	f.deployment.status!.conditions = [{ type: 'Progressing', status: 'False' }];
+	f.deployment.status!.availableReplicas = 0;
+	await f.run();
+	await expect(f.recover(id)).rejects.toThrow('original Deployment');
+	Object.assign(f.deployment.metadata!, { uid: 'replacement', resourceVersion: '20' });
+	await expect(f.recover(id)).rejects.toThrow('rollout');
+	f.ready();
+	await f.recover(id);
+	expect(f.patches).toHaveLength(1);
+	expect(appBusy(f.id)).toBe(false);
+	expect(getApp(f.id)?.config.storageGi).toBe(0);
+	expect(getDeployment(id)?.config.storageGi).toBe(0);
 });
 
 test('a surviving mount prevents detach completion and a retry verifies without replay', async () => {

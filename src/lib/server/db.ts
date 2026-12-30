@@ -233,16 +233,29 @@ export function queueChange(
 
 // Commit the verified result and release the rollout lock together. Keep the
 // current saved settings separate from the configuration of the live revision.
-export function finishChange(change: WorkloadChange, live: { image: string; revision: string }) {
-	db()
+export function finishChange(
+	change: WorkloadChange,
+	live: { image: string; revision: string } | null
+) {
+	return db()
 		.transaction(() => {
 			const current = workloadChange(change.app_id);
+			const recovering = change.status === 'failed';
 			if (
 				current?.id !== change.id ||
 				current.started !== change.started ||
-				current.status !== 'deploying'
+				current.status !== (recovering ? 'failed' : 'deploying') ||
+				(recovering && current.baseline !== change.baseline)
 			)
-				return;
+				return false;
+			// A verified replacement can still have the original settings.
+			if (!live) {
+				if (!recovering) return false;
+				db()
+					.query('UPDATE workload_changes SET message=?, baseline=NULL WHERE id=?')
+					.run('Replacement verified. The saved settings are in effect.', change.id);
+				return true;
+			}
 			const app = getApp(change.app_id)!;
 			const config = { ...app.config, replicas: change.replicas };
 			const now = new Date().toISOString();
@@ -272,6 +285,7 @@ export function finishChange(change: WorkloadChange, live: { image: string; revi
 					"UPDATE workload_changes SET status='succeeded', message=?, baseline=NULL WHERE id=?"
 				)
 				.run(message, change.id);
+			return true;
 		})
 		.immediate();
 }
