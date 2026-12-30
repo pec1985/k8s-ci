@@ -15,8 +15,13 @@
 	let deleting = $state(false);
 	let deleteName = $state('');
 	let deleteConfirmed = $state(false);
+	let change = $derived(data.change);
+	let changing = $derived(change?.status === 'queued' || change?.status === 'deploying');
+	let retry = $derived(change?.status === 'failed' && change.locked);
 	let active = $derived(
-		!!data.app.deleting || data.history.some((d) => ['queued', 'deploying'].includes(d.status))
+		!!data.app.deleting ||
+			!!change?.locked ||
+			data.history.some((d) => ['queued', 'deploying'].includes(d.status))
 	);
 	let latest = $derived(data.history[0]);
 	let endpoint = $derived(`${data.origin}/api/apps/${data.app.id}/deploy`);
@@ -40,7 +45,7 @@
 	}
 	onMount(() => {
 		const timer = setInterval(() => {
-			if (!document.hidden && !busy && tab !== 'Configuration') void invalidateAll();
+			if (!document.hidden && !busy && (tab !== 'Configuration' || changing)) void invalidateAll();
 		}, 5000);
 		return () => clearInterval(timer);
 	});
@@ -58,7 +63,11 @@
 	</div>
 	<div class="app-actions">
 		<EnvironmentVariables appId={data.app.id} disabled={active || busy} />
-		<span class={`status ${latest?.status || 'draft'}`}>{latest?.status || 'Not deployed'}</span>
+		{#if changing || retry}
+			<span class={`status ${change?.status}`}>{change?.status}</span>
+		{:else}
+			<span class={`status ${latest?.status || 'draft'}`}>{latest?.status || 'Not deployed'}</span>
+		{/if}
 	</div>
 </div>
 {#if form?.message}<div class="alert error" role="alert">{form.message}</div>{/if}
@@ -100,7 +109,7 @@
 				<div class="form-footer">
 					<p>
 						{active
-							? 'Configuration locked during rollout.'
+							? 'Configuration locked during workload changes.'
 							: 'Changes apply with your next deployment.'}
 					</p>
 					<button class="button primary" disabled={busy || active}>
@@ -202,6 +211,89 @@
 				<dt>Ready pods</dt>
 				<dd>{data.pods.filter((p) => p.ready).length}</dd>
 			</dl>
+			{#if data.identityLocked && !data.app.deleting}
+				{#if change}
+					<div
+						class="alert"
+						class:error={change.status === 'failed'}
+						class:success={change.status === 'succeeded'}
+						role="status"
+					>
+						{change.kind === 'detach' ? 'Detach disk' : `Scale to ${change.replicas} replicas`} · {change.message}
+					</div>
+				{/if}
+				{#if !data.kubernetesEnabled}<p>Connect Kubernetes to change the workload.</p>{/if}
+				{#if retry && change}
+					<form class="workload" method="POST" action="?/recover" use:enhance={enhancing}>
+						<input type="hidden" name="changeId" value={change.id} />
+						<p>
+							If the Deployment was replaced, verify its live state to unlock the app. Launchpad
+							will accept the saved settings or the requested result without patching Kubernetes.
+						</p>
+						<label>
+							<input type="checkbox" name="confirmed" value="yes" required disabled={busy} />
+							I inspected the replacement Deployment.
+						</label>
+						<button class="button" disabled={busy || !data.kubernetesEnabled}>
+							Verify replacement
+						</button>
+					</form>
+				{/if}
+				{#key data.app.id + data.app.updatedAt}
+					{#if data.app.config.storageGi}
+						<form class="workload" method="POST" action="?/detach" use:enhance={enhancing}>
+							<h3>Detach disk</h3>
+							<p>
+								The app will lose access to files at <strong>{data.app.config.mountPath}</strong>.
+								The PVC and its data will be kept. Launchpad will roll out the running image without
+								the mount.
+							</p>
+							<label>
+								<input
+									type="checkbox"
+									name="confirmed"
+									value="yes"
+									required
+									disabled={busy || (active && !retry)}
+								/>
+								I confirm the app can run without these files.
+							</label>
+							<button
+								class="button"
+								disabled={busy || (active && !retry) || !data.kubernetesEnabled}
+							>
+								{retry ? 'Retry detach' : 'Detach disk'}
+							</button>
+						</form>
+					{:else}
+						<form class="workload" method="POST" action="?/scale" use:enhance={enhancing}>
+							<label>
+								Scale replicas
+								<input
+									type="number"
+									name="replicas"
+									min="1"
+									max="50"
+									step="1"
+									required
+									value={retry ? change?.replicas : data.app.config.replicas}
+									readonly={retry}
+									disabled={busy || (active && !retry)}
+								/>
+							</label>
+							<p>
+								Apply immediately without redeploying the image. Future deployments use this count.
+							</p>
+							<button
+								class="button primary"
+								disabled={busy || (active && !retry) || !data.kubernetesEnabled}
+							>
+								{retry ? 'Retry scaling' : 'Scale replicas'}
+							</button>
+						</form>
+					{/if}
+				{/key}
+			{/if}
 			<div class="help-note">
 				Resource values apply to each replica. Rolling updates may temporarily need one additional
 				replica.
@@ -284,7 +376,7 @@
 									.memoryLimit} MiB
 							</small>
 						</div>
-						{#if revision.status === 'succeeded' && immutableImage(data.app.config.image, revision.image)}<form
+						{#if revision.status === 'succeeded' && immutableImage(data.app.config.image, revision.image) && revision.config.storageGi === data.app.config.storageGi}<form
 								method="POST"
 								action="?/rollback"
 								use:enhance={({ cancel }) => {
@@ -356,6 +448,20 @@
 	</section>{/if}
 
 <style>
+	.workload {
+		margin-bottom: 24px;
+		color: #59657a;
+		line-height: 1.5;
+	}
+	.workload h3,
+	.workload label,
+	.workload p {
+		margin-bottom: 12px;
+		overflow-wrap: anywhere;
+	}
+	.workload input[type='checkbox'] {
+		margin-right: 5px;
+	}
 	details {
 		margin-top: 18px;
 	}

@@ -180,6 +180,43 @@ rollback never restores filesystem contents. Back up application data independen
 The namespace Role requires get/create/patch on PersistentVolumeClaims. Storage availability
 and actual capacity enforcement depend on the cluster's storage provisioner.
 
+## Detaching a disk and scaling replicas
+
+Open an ordinary app’s **Configuration** and use the controls in **Deployment overview**.
+Both actions require an administrator, Kubernetes access and a settled, app-owned
+Deployment. Launchpad checks the live container images and ready pods against the
+configured repository and SHA-256 digest. Every container must report the full image
+reference or the exact digest, including when the runtime reports a bare SHA-256 ID.
+A successful history entry can be stale.
+If the running image is mutable, missing or inconsistent, the action stops. Check
+the live workload and resolve the discrepancy before retrying.
+
+1. **Detach disk** requires explicit confirmation that the app can run without the
+   mounted files. The replacement pod loses access to the mount. Launchpad keeps
+   the PVC and data, switches to RollingUpdate with zero unavailable replicas and
+   verifies the mount and volume are gone. This needs capacity for one extra pod.
+   The new history entry records the live digest. Earlier disk revisions remain
+   visible but cannot be rolled back. The app ID, Service, credentials and CI token
+   stay in place.
+2. **Scale replicas** accepts 1–50 replicas for a diskless app. It changes only
+   the live replica count. Existing pods keep their template and image. Scaling
+   down removes excess pods. Each replica also runs a configured worker. The
+   verified count becomes the default for future deployments. Other saved changes
+   still apply on the next deployment.
+
+The overview shows progress and errors. Launchpad serializes these operations with
+deployments, including CI requests, and records an intent before patching Kubernetes.
+It checks the live generation after a restart or lost response. A failed preflight
+leaves the app editable. If a patch may have taken effect, inspect the live workload
+and retry the same action to finish verification before making other changes.
+
+If Kubernetes replaced the Deployment, inspect it and select **Verify replacement**
+in **Deployment overview**. Launchpad checks ownership, revision, disk state, image
+digests and readiness without patching the replacement. If it matches the requested
+result, Launchpad saves that result. If it matches the saved settings, Launchpad
+releases the lock and keeps those settings. For other states, restore the saved or
+requested workload settings before verifying again.
+
 ## Environment variables
 
 On the app page, select **Environment variables** to add, edit, or remove variables.
@@ -356,6 +393,8 @@ can point to a different build each time a pod starts.
 Each deployment snapshots the image reference and full app configuration. A successful
 digest-pinned revision can be rolled back from **Deployments**. Rollback is a new, audited deployment
 using the old snapshot; on success, that snapshot becomes the app's saved configuration.
+The snapshot must match the current disk settings. Attached disks always require
+one replica and Recreate. A rollback cannot reattach a detached PVC.
 The controller preserves pending work across restarts, retries API failures, and fails
 jobs that exceed ten minutes.
 

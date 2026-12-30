@@ -1,12 +1,12 @@
 import { error } from '@sveltejs/kit';
-import { getApp, history, ImmutableAppError } from './db';
+import { getApp, appBusy, ImmutableAppError } from './db';
 export function requireApp(id: string) {
 	const app = getApp(id);
 	if (!app) error(404, 'App not found');
 	return app;
 }
 export function activeDeployment(id: string) {
-	return history(id).some((d) => d.status === 'queued' || d.status === 'deploying');
+	return appBusy(id);
 }
 export function mutationError(e: unknown) {
 	if (e instanceof ImmutableAppError) return e.message;

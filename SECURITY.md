@@ -16,6 +16,22 @@ deployment token authorizes. Verify the publisher and package permissions before
 saving. Rotate the token if the former publisher or pipeline should lose access.
 The running workload keeps its current image until the next deployment.
 
+Only authenticated administrators can detach disks or scale replicas. Both actions
+check the request origin, Deployment ownership, live digest and ready pods. The
+deployment token grants neither action. Launchpad tests the resource version before
+patching and keeps uncertain changes locked until verification. It stores operation
+state and a hash of the live specification in SQLite. Kubernetes credentials and
+Secret values stay outside the operation record.
+
+An administrator can resolve a failed operation after Deployment replacement.
+Launchpad requires a different UID, verifies the app-owned workload and ready pods,
+then checks the UID and resource version again before releasing the lock. Recovery
+performs no Kubernetes writes.
+
+Detaching a disk removes the app’s access to its mounted files. The PVC retains the
+data and requires separate operator cleanup. Rollback cannot reattach it. Attached
+disks and the controller require a single replica and Recreate.
+
 The bundled Role allows get/create/update on Secrets in the dedicated managed
 namespace to support per-app GHCR credentials. The registry form checks ownership
 labels and secret type before replacing an existing secret. It never returns token

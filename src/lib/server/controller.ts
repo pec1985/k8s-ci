@@ -2,6 +2,7 @@ import { pending, markDeployment, updateApp, getApp } from './db';
 import { enabled, applyRevision, inspectRevision } from './kubernetes';
 import type { Deployment } from '../model';
 import { reconcileSelfUpdates } from './self-update';
+import { reconcileChanges } from './workload';
 
 export type Driver = { apply: (d: Deployment) => Promise<void>; inspect: typeof inspectRevision };
 export async function reconcile(
@@ -42,20 +43,22 @@ const globalController = globalThis as typeof globalThis & {
 	launchpadWorker?: ReturnType<typeof setInterval>;
 	launchpadBusy?: boolean;
 };
+export async function tick() {
+	if (!enabled()) return;
+	if (globalController.launchpadBusy) return;
+	globalController.launchpadBusy = true;
+	try {
+		await reconcileChanges();
+		await reconcile();
+		await reconcileSelfUpdates();
+	} catch (e) {
+		console.error('Controller reconciliation failed', e);
+	} finally {
+		globalController.launchpadBusy = false;
+	}
+}
 export function startController() {
 	if (!enabled() || globalController.launchpadWorker) return;
-	const tick = async () => {
-		if (globalController.launchpadBusy) return;
-		globalController.launchpadBusy = true;
-		try {
-			await reconcile();
-			await reconcileSelfUpdates();
-		} catch (e) {
-			console.error('Controller reconciliation failed', e);
-		} finally {
-			globalController.launchpadBusy = false;
-		}
-	};
 	globalController.launchpadWorker = setInterval(tick, 3000);
 	globalController.launchpadWorker.unref();
 	void tick();

@@ -7,25 +7,40 @@ import {
 	rotateToken,
 	enqueue,
 	getDeployment,
+	queueChange,
+	workloadChange,
+	workloadBusy,
 	hasDeployments
 } from '#lib/server/db.js';
+import { tick } from '#lib/server/controller.js';
+import { recoverReplacement } from '#lib/server/workload.js';
 import { appPods, enabled } from '#lib/server/kubernetes.js';
 import { requireApp, activeDeployment, mutationError } from '#lib/server/actions.js';
 import type { Actions, PageServerLoad } from './$types';
 import { deleteApp } from '#lib/server/delete-app.js';
 import { saveRegistryCredentials, RegistryError } from '#lib/server/registry.js';
 export const load: PageServerLoad = async ({ params, url }) => {
-	const app = requireApp(params.id);
-	if (app.config.controller) redirect(303, '/controller');
+	const initial = requireApp(params.id);
+	if (initial.config.controller) redirect(303, '/controller');
 	let pods: Awaited<ReturnType<typeof appPods>> = [],
 		clusterError = '';
 	try {
-		pods = await appPods(app);
+		pods = await appPods(initial);
 	} catch {
 		clusterError = 'Unable to read pods. Check Kubernetes connectivity and permissions.';
 	}
+	const app = requireApp(params.id);
+	const change = workloadChange(app.id);
 	return {
 		app,
+		change: change && {
+			id: change.id,
+			kind: change.kind,
+			replicas: change.replicas,
+			status: change.status,
+			message: change.message,
+			locked: workloadBusy(app.id)
+		},
 		identityLocked: hasDeployments(app.id),
 		history: history(app.id),
 		pods,
@@ -34,7 +49,43 @@ export const load: PageServerLoad = async ({ params, url }) => {
 		origin: url.origin
 	};
 };
+function changeWorkload(id: string, kind: 'scale' | 'detach', form: FormData) {
+	if (!enabled()) return fail(503, { message: 'Connect Kubernetes before changing the workload.' });
+	const count = form.get('replicas');
+	try {
+		queueChange(
+			id,
+			kind,
+			typeof count === 'string' && /^\d+$/.test(count) ? Number(count) : NaN,
+			form.get('confirmed') === 'yes'
+		);
+		void tick();
+		return { workloadQueued: true };
+	} catch (e) {
+		return fail(409, { message: mutationError(e) });
+	}
+}
 export const actions: Actions = {
+	recover: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		if (app.config.controller) redirect(303, '/controller');
+		if (!enabled()) return fail(503, { message: 'Connect Kubernetes to verify the replacement.' });
+		const form = await request.formData();
+		if (form.get('confirmed') !== 'yes')
+			return fail(400, { message: 'Confirm that you inspected the replacement Deployment.' });
+		try {
+			await recoverReplacement(app.id, String(form.get('changeId') || ''));
+			return { success: 'Replacement verified. Workload changes are unlocked.' };
+		} catch (error) {
+			return fail(409, {
+				message: error instanceof Error ? error.message : 'Verification failed.'
+			});
+		}
+	},
+	detach: async ({ params, request }) =>
+		changeWorkload(params.id, 'detach', await request.formData()),
+	scale: async ({ params, request }) =>
+		changeWorkload(params.id, 'scale', await request.formData()),
 	delete: async ({ params, request }) => {
 		const form = await request.formData();
 		try {
@@ -114,6 +165,10 @@ export const actions: Actions = {
 	save: async ({ params, request }) => {
 		const app = requireApp(params.id);
 		const values = Object.fromEntries(await request.formData());
+		if (values.savedReplicas !== undefined && Number(values.savedReplicas) !== app.config.replicas)
+			return fail(409, {
+				message: 'The replica count changed. Reload before saving configuration.'
+			});
 		if (activeDeployment(app.id))
 			return fail(409, { message: 'Wait for the current rollout before changing configuration.' });
 		const parsed = configSchema.safeParse({ ...values, envSecret: app.config.envSecret });
@@ -168,6 +223,8 @@ export const actions: Actions = {
 			return fail(400, {
 				message: 'Rollback requires a digest from the current image repository.'
 			});
+		if (previous.config.storageGi !== app.config.storageGi)
+			return fail(409, { message: 'Rollback cannot change disk attachment.' });
 		try {
 			enqueue(app, previous.image, previous.commitSha, previous);
 		} catch (e) {

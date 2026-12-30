@@ -180,6 +180,14 @@ try {
 		{ namespace: 'other' }
 	])
 		assert.equal((await post(path + '?/save', { ...fields, ...changed })).status, 409);
+	assert.equal((await post(path + '?/scale', { replicas: '2' })).status, 503);
+	assert.equal((await post(path + '?/detach', { confirmed: 'yes' })).status, 503);
+	assert.equal(
+		(await post(path + '?/scale', { replicas: '2' }, { origin: 'https://untrusted.example' }))
+			.status,
+		403
+	);
+	assert.match(await (await get(path)).text(), /Scale replicas/);
 	assert.equal(
 		(
 			await post(path + '?/save', {
@@ -194,6 +202,7 @@ try {
 		200
 	);
 	const edited = JSON.parse(readConfig());
+	assert.equal((await post(path + '?/save', { ...fields, savedReplicas: '1' })).status, 409);
 	assert.equal(edited.maxBodySizeMiB, undefined);
 	assert.equal(edited.responseBuffering, undefined);
 	assert.equal(edited.proxyReadTimeoutSeconds, 240);
