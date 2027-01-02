@@ -454,14 +454,18 @@ export function enqueue(app: AppRecord, image: string, commitSha = '', rollback?
 		.immediate();
 }
 export function markDeployment(id: string, status: Deployment['status'], message: string) {
-	db()
-		.query('UPDATE deployments SET status=?, message=?, finished_at=? WHERE id=?')
-		.run(
-			status,
-			message,
-			['failed', 'succeeded'].includes(status) ? new Date().toISOString() : null,
-			id
-		);
+	return (
+		db()
+			.query(
+				"UPDATE deployments SET status=?, message=?, finished_at=? WHERE id=? AND status IN ('queued','deploying')"
+			)
+			.run(
+				status,
+				message,
+				['failed', 'succeeded'].includes(status) ? new Date().toISOString() : null,
+				id
+			).changes === 1
+	);
 }
 
 export function saveEnvironmentAndRedeploy(app: AppRecord, envSecret: string) {

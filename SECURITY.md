@@ -53,6 +53,16 @@ or SQLite fields. Old environment Secrets are retained and need operator-managed
 retention. Grant the bundled Role only in namespaces trusted for app management;
 namespace selection does not automatically create namespaces or expand RBAC.
 
+Slack incoming webhook URLs are credentials. Launchpad stores them in an
+app-owned `app-<id>-slack` Secret in the app namespace. The app page returns
+only the notification status. Disabling clears the webhook data. App deletion
+retains the Secret for operator cleanup.
+
+Launchpad validates the URL on save and before delivery, allowing only HTTPS
+incoming webhooks on `hooks.slack.com` and `hooks.slack-gov.com`. It rejects
+redirects and omits Kubernetes error text from Slack messages. The destination
+channel receives deployment metadata, including private image names.
+
 Masking hides values on screen only. The browser still receives the full values.
 **Copy all** exposes the current environment values in plain text to the system
 clipboard, including any clipboard history or sync tools. Use a trusted device and

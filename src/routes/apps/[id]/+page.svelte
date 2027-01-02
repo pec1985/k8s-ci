@@ -125,6 +125,52 @@
 				onBusy={(value) => (busy = value)}
 			/>
 			<section class="panel form-panel">
+				<div class="section-heading">
+					<div>
+						<h2>Slack notifications</h2>
+						<p>Send a message when a deployment succeeds or fails.</p>
+					</div>
+				</div>
+				<form method="POST" action="?/slack" use:enhance={enhancing}>
+					<input type="hidden" name="namespace" value={data.app.config.namespace} />
+					<fieldset disabled={busy || data.app.deleting || !data.kubernetesEnabled}>
+						<label>
+							Slack incoming webhook URL
+							<input
+								type="password"
+								name="webhook"
+								required
+								maxlength="512"
+								autocomplete="off"
+								spellcheck="false"
+								placeholder="https://hooks.slack.com/services/…"
+							/>
+						</label>
+						<div class="form-footer">
+							<p>
+								{#if !data.kubernetesEnabled}
+									Connect Kubernetes to configure Slack.
+								{:else if data.slack === 'unavailable'}
+									Could not read the Slack Secret.
+								{:else if data.slack === 'enabled'}
+									Notifications enabled
+								{:else}
+									Notifications disabled
+								{/if}
+							</p>
+							<div class="flex-wrap justify-end">
+								{#if data.slack === 'enabled'}
+									<button class="button" name="disable" value="yes" formnovalidate>Disable</button>
+								{/if}
+								<button class="button">
+									{data.slack === 'enabled' ? 'Replace webhook' : 'Save webhook'}
+								</button>
+							</div>
+						</div>
+					</fieldset>
+				</form>
+			</section>
+			<section class="panel form-panel">
 				<h2>Delete application</h2>
 				<p>
 					Remove this app, deployment history and deploy token, and delete its Kubernetes workloads.

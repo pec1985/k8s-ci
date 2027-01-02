@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CoreV1Api, V1Secret } from '@kubernetes/client-node';
+import { saveCredential, SecretOwnershipError, type SecretClient } from './credentials';
 import { clients, enabled, resourceName } from './kubernetes';
 import type { AppRecord } from '../model';
 
@@ -17,11 +17,6 @@ const credentialsSchema = z.object({
 });
 export class RegistryError extends Error {}
 export const registrySecretName = (id: string) => `${resourceName(id)}-ghcr`;
-type SecretClient = Pick<
-	CoreV1Api,
-	'readNamespacedSecret' | 'createNamespacedSecret' | 'replaceNamespacedSecret'
->;
-
 // Never return a Kubernetes response or error body: these may include credentials.
 export async function saveRegistryCredentials(
 	app: AppRecord,
@@ -39,54 +34,23 @@ export async function saveRegistryCredentials(
 		);
 	if (!client && !enabled())
 		throw new RegistryError('Connect Kubernetes before saving registry credentials.');
-	const api = client || clients().core;
-	const name = registrySecretName(app.id),
-		ns = app.config.namespace;
+	const name = registrySecretName(app.id);
 	const { username, token } = parsed.data;
-	const secret: V1Secret = {
-		apiVersion: 'v1',
-		kind: 'Secret',
-		type: 'kubernetes.io/dockerconfigjson',
-		metadata: {
-			name,
-			namespace: ns,
-			labels: { 'app.kubernetes.io/managed-by': 'launchpad', 'launchpad/app-id': app.id }
-		},
-		data: {
-			'.dockerconfigjson': Buffer.from(
-				JSON.stringify({
-					auths: {
-						'ghcr.io': {
-							username,
-							password: token,
-							auth: Buffer.from(`${username}:${token}`).toString('base64')
-						}
-					}
-				})
-			).toString('base64')
+	const dockerConfig = {
+		auths: {
+			'ghcr.io': {
+				username,
+				password: token,
+				auth: Buffer.from(`${username}:${token}`).toString('base64')
+			}
 		}
 	};
 	try {
-		let existing: V1Secret | undefined;
-		try {
-			existing = await api.readNamespacedSecret({ name, namespace: ns });
-		} catch (e) {
-			if ((e as { code?: number }).code !== 404) throw e;
-		}
-		if (existing) {
-			if (
-				existing.metadata?.labels?.['launchpad/app-id'] !== app.id ||
-				existing.metadata?.labels?.['app.kubernetes.io/managed-by'] !== 'launchpad' ||
-				existing.type !== secret.type
-			)
-				throw new RegistryError('The registry secret already exists and is not owned by this app.');
-			secret.metadata!.resourceVersion = existing.metadata?.resourceVersion;
-			await api.replaceNamespacedSecret({ name, namespace: ns, body: secret });
-		} else {
-			await api.createNamespacedSecret({ namespace: ns, body: secret });
-		}
+		await saveCredential(client || clients().core, app, name, 'kubernetes.io/dockerconfigjson', {
+			'.dockerconfigjson': Buffer.from(JSON.stringify(dockerConfig)).toString('base64')
+		});
 	} catch (e) {
-		if (e instanceof RegistryError) throw e;
+		if (e instanceof SecretOwnershipError) throw new RegistryError(e.message);
 		throw new RegistryError(
 			'Could not save the registry secret. Check Kubernetes connectivity and Secret permissions, then retry.'
 		);
