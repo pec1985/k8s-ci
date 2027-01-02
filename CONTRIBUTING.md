@@ -29,6 +29,11 @@ Environment saves must atomically link the Secret reference and queue a redeploy
 when an image is available, retaining version checks and active-rollout protection.
 Compare stored configuration by value because migrations can change JSON field order.
 
+Use fake Secret clients and HTTP responses when testing Slack notifications.
+Cover ownership, webhook validation, rotation, disabling, terminal rollout
+states and repeated reconciliation. Keep webhook URLs out of page data, logs,
+SQLite and deployment snapshots.
+
 Keep the environment editor and the save endpoint on the same validation schema.
 Check that reopening the dialog masks all values and toggling **Show values** preserves edits.
 Test bulk changes with dummy values, including multiline round trips and merges that

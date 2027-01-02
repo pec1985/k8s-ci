@@ -19,6 +19,7 @@ import { requireApp, activeDeployment, mutationError } from '#lib/server/actions
 import type { Actions, PageServerLoad } from './$types';
 import { deleteApp } from '#lib/server/delete-app.js';
 import { saveRegistryCredentials, RegistryError } from '#lib/server/registry.js';
+import { saveSlackWebhook, slackStatus, validWebhook } from '#lib/server/slack.js';
 export const load: PageServerLoad = async ({ params, url }) => {
 	const initial = requireApp(params.id);
 	if (initial.config.controller) redirect(303, '/controller');
@@ -33,6 +34,7 @@ export const load: PageServerLoad = async ({ params, url }) => {
 	const change = workloadChange(app.id);
 	return {
 		app,
+		slack: await slackStatus(app),
 		change: change && {
 			id: change.id,
 			kind: change.kind,
@@ -117,6 +119,27 @@ export const actions: Actions = {
 			return fail(409, { message: mutationError(e) });
 		}
 	},
+	slack: async ({ params, request }) => {
+		const app = requireApp(params.id);
+		if (!enabled()) return fail(503, { message: 'Connect Kubernetes to configure Slack.' });
+		const form = await request.formData();
+		if (form.get('namespace') !== app.config.namespace)
+			return fail(409, { message: 'The namespace changed. Reload before configuring Slack.' });
+		const input = form.get('webhook');
+		const url =
+			form.get('disable') === 'yes' ? null : typeof input === 'string' ? input.trim() : '';
+		if (url !== null && !validWebhook(url))
+			return fail(400, { message: 'Enter a valid Slack incoming webhook URL.' });
+		try {
+			await saveSlackWebhook(app, url);
+		} catch {
+			return fail(503, {
+				message:
+					'Could not update Slack notifications. Check Kubernetes connectivity and Secret permissions.'
+			});
+		}
+		return { success: url ? 'Slack notifications enabled.' : 'Slack notifications disabled.' };
+	},
 	registry: async ({ params, request }) => {
 		const app = requireApp(params.id);
 		if (!enabled())
@@ -181,7 +204,7 @@ export const actions: Actions = {
 		return {
 			success:
 				parsed.data.namespace !== app.config.namespace
-					? 'Namespace changed. Registry and environment-secret references were cleared; configure them in the new namespace before deploying.'
+					? 'Namespace changed. Check registry credentials, environment variables and Slack notifications in the new namespace.'
 					: 'Configuration saved. Deploy a version to apply these changes.'
 		};
 	},

@@ -127,6 +127,10 @@ try {
 	assert.equal(initial.requestsPerSecondPerIp, 10);
 	assert.equal((await get(path)).status, 200);
 	assert.equal((await post('/apps/new', fields)).status, 409);
+	const webhook = 'https://hooks.slack.com/services/TTEST/BTEST/dummy';
+	const slack = await post(path + '?/slack', { namespace: fields.namespace, webhook });
+	assert.equal(slack.status, 503, 'local mode must not write Slack secrets');
+	assert(!(await slack.text()).includes(webhook), 'Slack webhook must never be echoed');
 	const dummyRegistryToken = 'ghp_' + 'smoketest'.repeat(5);
 	const registry = await post(path + '?/registry', {
 		username: 'octocat',

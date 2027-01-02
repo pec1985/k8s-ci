@@ -264,6 +264,22 @@ values are never included in server-rendered pages or deployment history.
 Saving is disabled without Kubernetes; the local dialog can still be inspected and
 edited without persisting credentials.
 
+## Slack deployment notifications
+
+Open the app’s **Configuration → Slack notifications**, paste a Slack incoming
+webhook URL and select **Save webhook**. The controller needs Kubernetes Secret
+access in the app namespace and outbound HTTPS access to Slack. Saving replaces
+the previous URL immediately. Select **Disable** to clear it.
+
+Launchpad sends one message when a deployment or rollback succeeds or fails,
+including rollout timeouts. The message includes the app, namespace, image,
+revision ID and commit SHA when available. Delivery is best effort. A failed
+request is logged without the URL and leaves the deployment result intact.
+
+The webhook lives in the app’s namespace. Changing a draft’s namespace switches
+which Secret Launchpad reads. Returning to the original namespace restores its
+previous setting.
+
 ## Private GitHub Container Registry images
 
 After creating an app with a `ghcr.io/owner/image` repository, open **Configuration →

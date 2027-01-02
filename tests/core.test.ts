@@ -165,6 +165,21 @@ describe('durable rollout and rollback', () => {
 		updateApp(app.id, { ...config, cpuLimit: 1000 });
 		expect(getDeployment(job.id)?.config.cpuLimit).toBe(500);
 	});
+	test('notifies once for a terminal rollout even with overlapping reconciliation', async () => {
+		const { app } = fixture();
+		const job = enqueue(app, digest);
+		const results: string[] = [];
+		const driver = {
+			apply: async () => {},
+			inspect: async () => ({ status: 'succeeded' as const, message: 'Ready' })
+		};
+		const notify = async (revision: typeof job, status: string) => {
+			results.push(`${revision.id} ${status}`);
+		};
+		await Promise.all([reconcile(driver, notify), reconcile(driver, notify)]);
+		await reconcile(driver, notify);
+		expect(results).toEqual([`${job.id} succeeded`]);
+	});
 	test('resumes queued and in-progress deployments after restart', async () => {
 		const { app } = fixture();
 		const job = enqueue(app, digest);
@@ -208,19 +223,25 @@ describe('durable rollout and rollback', () => {
 	test('times out transport failures without losing the job', async () => {
 		const { app } = fixture();
 		const job = enqueue(app, digest);
+		const notifications: string[] = [];
+		const notify = async (_revision: typeof job, status: string) => {
+			notifications.push(status);
+		};
 		const driver = {
 			apply: async () => {
 				throw new Error('Offline');
 			},
 			inspect: async () => ({ status: 'deploying' as const, message: 'pending' })
 		};
-		await reconcile(driver);
+		await reconcile(driver, notify);
 		expect(getDeployment(job.id)?.status).toBe('queued');
+		expect(notifications).toEqual([]);
 		db()
 			.query('UPDATE deployments SET created_at=?')
 			.run(new Date(Date.now() - 700_000).toISOString());
-		await reconcile(driver);
+		await reconcile(driver, notify);
 		expect(getDeployment(job.id)?.status).toBe('failed');
+		expect(notifications).toEqual(['failed']);
 	});
 	test('creates scoped manifests with resource limits and a single ingress-managed certificate', () => {
 		const { app } = fixture();
